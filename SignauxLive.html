@@ -2330,7 +2330,6 @@ function expandSlim(s){
 }
 let SCAN_LAST = [];
 function scanOutcome(r){
-  if(r.error) return { label:'ERREUR — données indisponibles', cls:'b-red' };
   const s = r.sig;
   if(!s) return { label:'AUCUN SIGNAL EXPLOITABLE', cls:'b-grey' };
   if(s.status_ok) return { label:'ENTRÉE VALIDÉE', cls:'b-green' };
@@ -2342,40 +2341,30 @@ function scanOutcome(r){
 function renderScan(results, stamp){
   const ok = results.filter(r=> !r.error);
   const errs = results.filter(r=> r.error);
-  const marketCount = new Set(results.map(r=>r.mk && r.mk.id).filter(Boolean)).size;
   const el = $('#scanOut');
   $('#scanSummary').innerHTML =
     '<div class="row" style="margin-top:8px">' +
-    '<span class="badge b-green">✅ ' + ok.length + ' analyses réussies</span>' +
-    (errs.length ? '<span class="badge b-red">⚠️ ' + errs.length + ' erreurs</span>' : '') +
-    '<span class="badge b-grey">' + marketCount + ' marchés · ' + Object.keys(SCAN_PROFILES).length + ' stratégies · ' + results.length + ' résultats</span>' +
-    '<span class="spacer note">' + new Date(stamp||Date.now()).toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'}) + '</span></div>';
+    '<span class="badge b-green">✅ ' + ok.length + ' marchés analysés</span>' +
+    (errs.length ? '<span class="badge b-grey">⚠️ ' + errs.length + ' indisponibles</span>' : '') +
+    '<span class="spacer note">' + new Date(stamp||Date.now()).toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'}) + '</span></div>' +
+    (errs.length ? '<div class="note" style="margin-top:4px">Non lisibles : ' + errs.map(e=> e.mk.name.split('—')[0].trim()+' ('+e.prof.label+')').join(', ') + '</div>' : '');
 
   el.innerHTML = '';
   Object.keys(SCAN_PROFILES).forEach(pk=>{
     const P = SCAN_PROFILES[pk];
-    const rows = results.filter(r=> r.prof && r.prof.key === pk).sort((a,b)=>
-      shortName(a.mk).localeCompare(shortName(b.mk), 'fr'));
+    const rows = ok.filter(r=> r.prof && r.prof.key === pk).sort((a,b)=>{
+      const la = alertLevel(a), lb = alertLevel(b);
+      const ca = la ? la.prio*1000 - zoneDistAtr(a)*10 : 0, cb = lb ? lb.prio*1000 - zoneDistAtr(b)*10 : 0;
+      return (cb - ca) || (b.v.confidence - a.v.confidence);
+    });
     const card = document.createElement('div'); card.className = 'card';
-    const profileErrors = rows.filter(r=>r.error).length;
     card.innerHTML = '<div class="sec-h">' +
       '<span class="badge b-gold">' + P.badge + '</span>' +
       '<span class="note">' + P.how + ' · confiance = biais du TF supérieur</span><span class="spacer"></span><span class="badge b-grey">' + rows.length + ' résultats · ' + P.hold + '</span></div>' +
-      '<div class="note" style="margin-bottom:8px">' + P.focus + (profileErrors ? ' · ' + profileErrors + ' erreur(s) de données affichée(s) ci-dessous.' : '') + '</div>';
+      '<div class="note" style="margin-bottom:8px">' + P.focus + '</div>';
     if(!rows.length){ card.insertAdjacentHTML('beforeend', '<div class="note">Aucun résultat pour cet horizon.</div>'); el.appendChild(card); return; }
     rows.forEach(r=>{
       const d = r.mk.dec;
-      if(r.error){
-        const box = document.createElement('div'); box.className = 'srow';
-        const head = document.createElement('div'); head.className = 'row';
-        const name = document.createElement('b'); name.textContent = shortName(r.mk);
-        const tf = document.createElement('span'); tf.className = 'badge b-grey'; tf.textContent = P.execTf;
-        const result = document.createElement('span'); result.className = 'badge b-red'; result.textContent = scanOutcome(r).label;
-        head.append(name, tf, result); box.appendChild(head);
-        const detail = document.createElement('div'); detail.className = 'note'; detail.style.marginTop = '5px';
-        detail.textContent = 'Résultat de l’analyse : aucune cotation exploitable (' + String(r.error) + ')';
-        box.appendChild(detail); card.appendChild(box); return;
-      }
       const s = r.sig;
       if(!s){
         const box = document.createElement('div'); box.className = 'srow';
@@ -2384,7 +2373,7 @@ function renderScan(results, stamp){
         const tf = document.createElement('span'); tf.className = 'badge b-grey'; tf.textContent = P.execTf;
         const result = document.createElement('span'); result.className = 'badge b-grey'; result.textContent = scanOutcome(r).label;
         head.append(name, tf, result);
-        if(r.v && isFinite(r.v.confidence)){
+        if(r.v && typeof r.v.confidence === 'number' && isFinite(r.v.confidence)){
           const confidence = document.createElement('span'); confidence.className = 'spacer note';
           confidence.textContent = 'Biais ' + Math.round(r.v.confidence) + '%'; head.appendChild(confidence);
         }
