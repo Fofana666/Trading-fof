@@ -1885,12 +1885,18 @@ function contractFor(id){
 function shortName(mk){ return mk.name.split('—')[0].replace(/·.*$/,'').trim(); }
 
 /* --- analyse complète d'un marché en M15 --- */
-async function analyseMarket(mk, prof, balance, riskPct){
-  if(prof.key === 'trend') return analyseTrendMarket(mk, balance, riskPct);
+async function analyseMarket(mk, prof, balance, riskPct, preloadedRows){
+  if(prof.key === 'trend') return analyseTrendMarket(mk, balance, riskPct, preloadedRows);
 
-  const bars = await fetchBars(mk.id, prof.baseTf);
-  if(bars.length < 40) throw new Error('pas assez de bougies ('+bars.length+')');
-  const rows = toRows(bars);
+  let rows;
+  if(preloadedRows && preloadedRows[prof.baseTf]){
+    rows = preloadedRows[prof.baseTf];
+    if(rows.length < 40) throw new Error('pas assez de bougies ('+rows.length+')');
+  } else {
+    const bars = await fetchBars(mk.id, prof.baseTf);
+    if(bars.length < 40) throw new Error('pas assez de bougies ('+bars.length+')');
+    rows = toRows(bars);
+  }
   const baseLabel = tfLabel(prof.baseTf);
   const sc = scanFromCapture(baseLabel, rows, prof.targets);
   const tfs = sc.tfs;
@@ -2017,12 +2023,14 @@ function asiaSignal(a, bias, balance, riskPct, contract, atrVal){
 
 
 /* --- STRATÉGIE 2 : analyse d'un marché (H4 + H1 pour la tendance, M15 pour l'entrée) --- */
-async function analyseTrendMarket(mk, balance, riskPct){
+async function analyseTrendMarket(mk, balance, riskPct, preloadedRows){
   const decl = (MAP_TREND_DECL || (MAP_TREND_DECL = {}));
   const tfFetch = ['4h','1h','15m','5m'];
-  const bars = {};
-  for(const tf of tfFetch) bars[tf] = await fetchBars(mk.id, tf);
-  const rowsH4 = toRows(bars['4h']), rowsH1 = toRows(bars['1h']), rowsM15 = toRows(bars['15m']), rowsM5 = toRows(bars['5m']);
+  const rowsByTf = {};
+  for(const tf of tfFetch){
+    rowsByTf[tf] = (preloadedRows && preloadedRows[tf]) || toRows(await fetchBars(mk.id, tf));
+  }
+  const rowsH4 = rowsByTf['4h'], rowsH1 = rowsByTf['1h'], rowsM15 = rowsByTf['15m'], rowsM5 = rowsByTf['5m'];
   const contract = contractFor(mk.id);
   const tr = analyseTrend(rowsH4, rowsH1, rowsM15, null);
   const sig = trendSignal(tr, balance, riskPct, contract);
@@ -2036,7 +2044,10 @@ async function analyseTrendMarket(mk, balance, riskPct){
     const px = rowsM15[rowsM15.length-1].c, A = tr.atr || 1, z = sig.zone;
     const dz = px < z[0] ? z[0]-px : px > z[1] ? px-z[1] : 0;
     if(dz <= A*1.0){
-      sig.confAll = await confirmationsFor(mk.id, tr.dir, { lo: z[0], hi: z[1] }, { m15: rowsM15, h1: rowsH1, m5: rowsM5 });
+      sig.confAll = await confirmationsFor(mk.id, tr.dir, { lo: z[0], hi: z[1] }, {
+        m15: rowsM15, h1: rowsH1, m5: rowsM5,
+        m3: preloadedRows && preloadedRows['3m'], m1: preloadedRows && preloadedRows['1m']
+      });
       sig.conf = sig.confAll;
       // l'avalement H1 est prioritaire : il valide même si M15/M5/M3 ne confirment pas
       if(sig.confAll.ok){
@@ -2559,12 +2570,25 @@ async function graphBuild(mkId, tf){
   try{ rowsM15 = toRows(await fetchBars(mkId, '15m')); }catch(e){}
 
   let tr = null, sig = null;
+  const preloadedRows = { '4h':rowsH4, '1h':rowsH1, '15m':rowsM15 };
+  if(['1m','3m','5m'].includes(tf)) preloadedRows[tf] = rows;
+  const scanResults = [];
+  const asiaProfile = SCAN_PROFILES.m15;
+  if(rowsM15.length >= 40){
+    try{ scanResults.push(await analyseMarket(mk, asiaProfile, 1000, 1, preloadedRows)); }
+    catch(e){ scanResults.push({ mk, prof:asiaProfile, error:(e && e.message) || String(e) }); }
+  } else scanResults.push({ mk, prof:asiaProfile, error:'pas assez de bougies ('+rowsM15.length+')' });
+
+  const trendProfile = SCAN_PROFILES.trend;
   if(rowsH4.length > 30 && rowsH1.length > 30 && rowsM15.length > 30){
-    try{ tr = analyseTrend(rowsH4, rowsH1, rowsM15, null); }catch(e){ tr = null; }
-    try{ if(tr) sig = trendSignal(tr, 1000, 1, contractFor(mkId)); }catch(e){ sig = null; }
+    try{
+      const trendResult = await analyseMarket(mk, trendProfile, 1000, 1, preloadedRows);
+      scanResults.push(trendResult);
+      tr = trendResult.trend || null; sig = trendResult.sig || null;
+    }catch(e){ scanResults.push({ mk, prof:trendProfile, error:(e && e.message) || String(e) }); }
+  } else {
+    scanResults.push({ mk, prof:trendProfile, error:'historique H4/H1/M15 insuffisant pour cette stratégie' });
   }
-  // si l'UT affichée est justement le M15, on prend ses lignes pour le dessin (mêmes index)
-  if(tf === '15m' && tr && tr.rowsM15){ /* rows == rowsM15 tronqué, mêmes dernières bougies */ }
 
   const trend = tr ? tr.trend : 'range';
   const dir = tr ? tr.dir : null;
@@ -2576,7 +2600,7 @@ async function graphBuild(mkId, tf){
 
   const A = atr(rows, 14);
   const price = rows[rows.length-1].c;
-  const res = { mkId, mk, tf, dec, rows, rowsAll, rowsH4, rowsH1, rowsM15, t4, t1, trend, dir, tCur, dirCur, atr:A, price, tr, sig };
+  const res = { mkId, mk, tf, dec, rows, rowsAll, rowsH4, rowsH1, rowsM15, t4, t1, trend, dir, tCur, dirCur, atr:A, price, tr, sig, scanResults };
 
   // --- trendline (mèches) + trendline interne, tracées sur l'UT affichée ---
   res.pivAll = tCur.sw;
@@ -2756,6 +2780,98 @@ function tvXAtIndex(rows, i){
   if(!r) return null;
   return tvXRow(r);
 }
+function graphScanResults(D){
+  if(D && Array.isArray(D.scanResults)) return D.scanResults;
+  return D && D.sig ? [{ prof:SCAN_PROFILES.trend, sig:D.sig }] : [];
+}
+function graphSignalMeta(r){
+  return r && r.prof && r.prof.key === 'm15'
+    ? { title:'Session asiatique · M15', short:'ASIE', entryColor:'#a371f7' }
+    : { title:'Tendance H4/H1 · entrée M15', short:'TREND', entryColor:'#388bfd' };
+}
+function graphSignalInvalid(s){
+  return !!(s && /SETUP INVALIDÉ|MOUVEMENT DÉJÀ RÉALISÉ/.test(String(s.status || '')));
+}
+function graphSignalState(r){
+  if(r && r.error) return { label:'DONNÉES INDISPONIBLES', cls:'b-red' };
+  const s = r && r.sig;
+  if(!s) return { label:'AUCUN SIGNAL EXPLOITABLE', cls:'b-grey' };
+  if(graphSignalInvalid(s)) return { label:/MOUVEMENT DÉJÀ RÉALISÉ/.test(String(s.status || '')) ? 'OBJECTIF DÉJÀ ATTEINT' : 'SETUP INVALIDÉ', cls:'b-grey' };
+  if(s.status_ok) return { label:'ENTRÉE VALIDÉE', cls:'b-green' };
+  if(s.kindLabel === 'ENTRÉE AGRESSIVE POSSIBLE') return { label:'ENTRÉE POSSIBLE — À CONFIRMER', cls:'b-gold' };
+  if(s.kindLabel === 'PAS DE TRADE') return { label:'PAS DE TRADE — confirmation manquante', cls:'b-gold' };
+  if(s.kind === 'wait') return { label:'EN ATTENTE', cls:'b-grey' };
+  return { label:'SETUP À SURVEILLER — non confirmé', cls:'b-gold' };
+}
+function graphTradePriceLevels(D, Ls){
+  const out = [];
+  for(const r of graphScanResults(D)){
+    const s = r && r.sig;
+    if(!s || !s.dir || graphSignalInvalid(s)) continue;
+    const meta = graphSignalMeta(r), waiting = !s.status_ok;
+    if(s.sl != null) out.push({ price:s.sl, color:'#ef5350', title:meta.short+' SL', style:Ls.Dashed, width:1 });
+    if(s.entry != null) out.push({ price:s.entry, color:meta.entryColor, title:meta.short+' ENT', style:waiting?Ls.Dashed:Ls.Solid, width:2 });
+    if(s.tp != null) out.push({ price:s.tp, color:'#26a69a', title:meta.short+' TP', style:waiting?Ls.Dashed:Ls.Solid, width:1 });
+  }
+  if(D && D.tpRR != null && D.sig && !graphSignalInvalid(D.sig))
+    out.push({ price:D.tpRR, color:'#e3b341', title:'TREND R:R 1:'+(D.rrTarget||3), style:Ls.LargeDashed, width:2 });
+  return out;
+}
+function graphSignalMarkers(D, rows){
+  const n = rows ? rows.length : 0;
+  if(!n) return [];
+  const markers = [];
+  for(const r of graphScanResults(D)){
+    const s = r && r.sig;
+    if(!s || !s.dir || graphSignalInvalid(s)) continue;
+    const meta = graphSignalMeta(r), buy = s.dir === 'buy', valid = !!s.status_ok;
+    const possible = s.kindLabel === 'ENTRÉE AGRESSIVE POSSIBLE';
+    markers.push({ time:tvTime(rows[n-1]), position:buy?'belowBar':'aboveBar',
+      color:valid?(buy?'#26a69a':'#ef5350'):'#e3b341', shape:valid?(buy?'arrowUp':'arrowDown'):'circle',
+      text:meta.short+' '+(buy?'ACHAT':'VENTE')+(valid?' ✓':(possible?' ?':' …')), size:2 });
+    if(valid && s.conf && s.conf.ok && n >= 2)
+      markers.push({ time:tvTime(rows[n-2]), position:buy?'aboveBar':'belowBar',
+        color:'#e3b341', shape:'circle', text:meta.short+' CONF.', size:1 });
+  }
+  return markers.sort((a,b)=>a.time-b.time);
+}
+function renderGraphSignals(D){
+  const el = $('#gSummary'); if(!el) return;
+  el.innerHTML = '';
+  const note = document.createElement('div'); note.className = 'note';
+  note.textContent = 'Signaux actuels du scanner pour ce marché : ASIE en violet, TENDANCE en bleu, SL en rouge et TP en vert. Les marqueurs sont sur la dernière bougie; les lignes pointillées indiquent un setup en attente, pas une entrée confirmée.';
+  el.appendChild(note);
+  const results = graphScanResults(D);
+  if(!results.length){
+    const empty = document.createElement('div'); empty.className = 'note'; empty.style.marginTop = '6px';
+    empty.textContent = 'Aucun résultat de stratégie disponible.'; el.appendChild(empty); return;
+  }
+  results.forEach(r=>{
+    const s = r && r.sig, meta = graphSignalMeta(r), state = graphSignalState(r);
+    const row = document.createElement('div'); row.className = 'srow'; row.style.marginTop = '7px';
+    const head = document.createElement('div'); head.className = 'row';
+    const title = document.createElement('b'); title.textContent = meta.title;
+    const badge = document.createElement('span'); badge.className = 'badge '+state.cls; badge.textContent = state.label;
+    head.append(title, badge); row.appendChild(head);
+    const detail = document.createElement('div'); detail.className = 'note'; detail.style.marginTop = '5px';
+    detail.textContent = r && r.error ? 'Analyse indisponible : '+String(r.error)
+      : (s && s.status ? String(s.status) : (r && r.v && r.v.verdict ? String(r.v.verdict) : 'La stratégie n’a produit aucun signal pour ce scan.'));
+    row.appendChild(detail);
+    if(s && s.zone){
+      const zone = document.createElement('div'); zone.className = 'note'; zone.style.marginTop = '4px';
+      zone.textContent = 'Zone : '+FMT(s.zone[0], D.dec)+' – '+FMT(s.zone[1], D.dec);
+      row.appendChild(zone);
+    }
+    if(s && s.entry != null){
+      const levels = document.createElement('div'); levels.className = 'note'; levels.style.marginTop = '4px';
+      const prefix = graphSignalInvalid(s) ? 'Niveaux théoriques (non tracés) : ' : 'Niveaux : ';
+      levels.textContent = prefix+'Entrée '+FMT(s.entry,D.dec)+' · SL '+FMT(s.sl,D.dec)+' · TP '+FMT(s.tp,D.dec)+
+        (s.rr ? ' · R:R 1:'+s.rr.toFixed(2) : '');
+      row.appendChild(levels);
+    }
+    el.appendChild(row);
+  });
+}
 
 function drawOverlay(){
   const D = GRAPH.last, ov = $('#gOverlay'), el = $('#gTV');
@@ -2787,8 +2903,13 @@ function drawOverlay(){
   if(show.fib && D.fib) band(D.fib.lo, D.fib.hi, 'rgba(56,139,253,.10)', 'rgba(56,139,253,.55)', [3,3]);
   if(show.zones && D.ob) band(D.ob.lo, D.ob.hi, D.ob.up ? 'rgba(38,166,154,.15)' : 'rgba(239,83,80,.15)',
                                      D.ob.up ? 'rgba(38,166,154,.9)' : 'rgba(239,83,80,.9)');
-  // zone de confluence du moteur (celle des cartes du scanner)
+  // zone de confluence de la stratégie de tendance H4/H1.
   if(show.zones && D.sig && D.sig.zone) band(D.sig.zone[0], D.sig.zone[1], 'rgba(163,113,247,.16)', 'rgba(163,113,247,.95)');
+  // order block projeté/réel de la stratégie de session asiatique M15.
+  if(show.zones) graphScanResults(D).filter(r=>r && r.prof && r.prof.key === 'm15' && r.sig && r.sig.zone && !graphSignalInvalid(r.sig)).forEach(r=>{
+    const projected = r.sig.kind === 'wait' || (r.sig.ob && r.sig.ob.touched === false);
+    band(r.sig.zone[0], r.sig.zone[1], 'rgba(88,166,255,.10)', 'rgba(88,166,255,.9)', projected ? [4,3] : [2,2]);
+  });
   // en M15 : on redessine aussi l'order block du moteur par-dessus (mêmes niveaux que la carte)
   if(show.zones && D.tf === '15m' && D.obM15) band(D.obM15.lo, D.obM15.hi, 'rgba(239,83,80,.10)', 'rgba(239,83,80,.55)');
 
@@ -2884,7 +3005,8 @@ function drawOverlay(){
   if(D.tl) lg.push('— droite de tendance (' + (D.tl.touch || 2) + ' contacts)');
   if(D.tlInner) lg.push('— droite interne');
   if(D.tpRR != null) lg.push('┄ TP 1:' + (D.rrTarget || 3) + ' ' + FMT(D.tpRR, D.dec));
-  if(D.ob) lg.push('▭ order block');
+  if(D.ob) lg.push('▭ order block tendance');
+  if(show.zones && graphScanResults(D).some(r=>r && r.prof && r.prof.key === 'm15' && r.sig && r.sig.zone && !graphSignalInvalid(r.sig))) lg.push('▭ OB session asiatique M15');
   if(D.fib) lg.push('▭ Fibonacci 50–78,6 %');
   if((D.pat && D.pat.kind && D.pat.kind !== '—') || (D.levels && show.pat)) lg.push('┄ figure : ' + ((D.pat && D.pat.kind && D.pat.kind !== '—') ? D.pat.kind : 'droites support / résistance'));
   $('#gLegend').textContent = lg.join(' · ') || 'Aucun élément à dessiner sur cette unité de temps.';
@@ -2928,46 +3050,16 @@ function graphDraw(D){
       TV.priceLines.push(pl);
     }catch(e){}
   };
-  if($('#gTrade') && $('#gTrade').checked && D.sig){
-    addPL(D.sig.sl, '#ef5350', 'SL ' + FMT(D.sig.sl, D.dec), Ls.Dashed, 2);
-    addPL(D.sig.entry, '#388bfd', 'ENT ' + FMT(D.sig.entry, D.dec), Ls.Solid, 2);
-    addPL(D.sig.tp, '#26a69a', 'TP ' + FMT(D.sig.tp, D.dec), Ls.Solid, 2);
-    if(D.tpRR != null) addPL(D.tpRR, '#e3b341', 'TP 1:' + (D.rrTarget || 3) + ' ' + FMT(D.tpRR, D.dec), Ls.LargeDashed, 2);
+  if($('#gTrade') && $('#gTrade').checked){
+    graphTradePriceLevels(D, Ls).forEach(level=> addPL(level.price, level.color, level.title, level.style, level.width));
   }
   if($('#gPiv') && $('#gPiv').checked && D.sr){
     D.sr.slice(0, 3).forEach(s=> addPL(s.p, s.type === 'R' ? '#ef5350' : '#26a69a',
       (s.type === 'R' ? 'R ' : 'S ') + FMT(s.p, D.dec), Ls.Dotted, 1));
   }
-  // --- symbole d'ACHAT / de VENTE sur la dernière bougie (et sur la bougie de confirmation) ---
-  try{
-    const rows = D.rows, n = rows.length;
-    const dir = (D.sig && D.sig.dir) ? D.sig.dir : (D.dirCur === 'up' ? 'buy' : D.dirCur === 'down' ? 'sell' : null);
-    const ms = [];
-    if(dir){
-      const buy = dir === 'buy';
-      const fromEngine = !!(D.sig && D.sig.dir);            // vrai signal du moteur (H4+H1 alignés)
-      const valid = !!(D.sig && D.sig.status_ok);
-      const confOk = !!(D.sig && D.sig.conf && D.sig.conf.ok);
-      const strong = valid || confOk;
-      // texte court : le détail (confirmé / attente / tendance) est dans le badge en haut à gauche
-      const txt = (buy ? 'ACHAT' : 'VENTE') + (valid ? ' ✅' : (strong ? ' ✔' : ''));
-      ms.push({ time: tvTime(rows[n-1]),
-        position: buy ? 'belowBar' : 'aboveBar',
-        color: buy ? '#26a69a' : '#ef5350',
-        shape: buy ? 'arrowUp' : 'arrowDown',
-        text: txt, size: 2 });
-      // la confirmation, si elle existe, est marquée sur la bougie clôturée juste avant
-      if(strong && n >= 2){
-        ms.push({ time: tvTime(rows[n-2]),
-          position: buy ? 'aboveBar' : 'belowBar',
-          color: '#e3b341',
-          shape: 'circle',
-          text: '', size: 1 });
-      }
-      void strong;
-    }
-    TV.series.setMarkers(ms);
-  }catch(e){ console.warn('markers', e); }
+  // marqueurs BUY/SELL des deux stratégies actuelles du scanner, sur la dernière bougie.
+  try{ TV.series.setMarkers(graphSignalMarkers(D, D.rows)); }
+  catch(e){ console.warn('markers', e); }
 
   // cadre : les 110 dernières bougies
   try{ TV.chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, D.rows.length - 105), to: D.rows.length + 12 }); }catch(e){}
@@ -3112,11 +3204,13 @@ async function graphLoad(){
   const mk = $('#gMarket').value, tf = $('#gTf').value;
   $('#gGo').disabled = true; $('#gGo').textContent = '…';
   $('#gStamp').textContent = 'chargement…';
+  if($('#gSummary')) $('#gSummary').textContent = 'Calcul des signaux actuels du scanner…';
   try{
     const D = await graphBuild(mk, tf);
     GRAPH.last = D;
     try{ tvResize(); graphDraw(D); }catch(e1){ console.error('draw', e1); }
     try{ graphRead(D); }catch(e2){ console.error('read', e2); }
+    try{ renderGraphSignals(D); }catch(e3){ console.error('signal summary', e3); }
     let fired = null, confRes = null;
     try{
       if($('#gAlert') && $('#gAlert').checked){
@@ -3139,6 +3233,7 @@ async function graphLoad(){
   }catch(e){
     $('#gStamp').textContent = 'erreur';
     $('#gRead').innerHTML = '<div class="note">Impossible d\'afficher ' + tfLabel(tf) + ' pour ce marché (' + (e && e.message ? e.message : e) + ').</div>';
+    if($('#gSummary')) $('#gSummary').textContent = 'Les signaux ne sont pas disponibles, car le graphique n’a pas pu charger les données du marché.';
     console.error(e);
   }
   $('#gGo').disabled = false; $('#gGo').textContent = 'Afficher';
