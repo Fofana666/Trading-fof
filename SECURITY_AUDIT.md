@@ -6,7 +6,7 @@
 ## Périmètre
 
 - `index.html` et sa copie `SignauxLive.html` : balises, scripts intégrés, points d’insertion DOM, appels réseau, entrées utilisateur et stockage navigateur.
-- `.github/workflows/pages.yml` : contenu effectivement publié et configuration du déploiement.
+- `.github/workflows/pages.yml` : contenu effectivement publié, permissions, actions tierces épinglées et configuration du déploiement.
 - Analyse des données de marché externes et des données restaurées depuis `localStorage`.
 - Vérification ponctuelle de la dépendance intégrée `lightweight-charts@4.2.3` avec le registre npm.
 
@@ -16,7 +16,7 @@ Le workflow Pages publie seulement `index.html` et `.nojekyll`. Les deux pages d
 
 Les défauts de rendu DOM et de confiance dans les données locales relevés lors de l’audit précédent ont été corrigés dans les chemins examinés : les messages d’erreur sont rendus comme texte, les valeurs dynamiques utilisées dans les fragments HTML sont échappées, et les structures locales sont bornées/normalisées avant affichage. Les appels réseau sont maintenant soumis à un délai maximal et leurs réponses OHLC sont filtrées.
 
-La politique CSP a été ajoutée au document avec des hashes pour les deux scripts inline et une liste restrictive de destinations réseau. Le token Telegram n’est plus conservé dans `localStorage`, mais **il ne peut pas être gardé secret dans une application statique** : une alerte Telegram appelle directement l’API depuis le navigateur et le token reste visible au client ainsi que dans la requête. Un relais serveur privé est nécessaire pour supprimer ce risque.
+La politique CSP a été ajoutée au document avec des hashes pour les deux scripts inline et une liste restrictive de destinations réseau. Les actions GitHub du workflow ont également été mises à jour vers des versions épinglées compatibles Node.js 24 après un avertissement de dépréciation du runtime Node.js 20. Le token Telegram n’est plus conservé dans `localStorage`, mais **il ne peut pas être gardé secret dans une application statique** : une alerte Telegram appelle directement l’API depuis le navigateur et le token reste visible au client ainsi que dans la requête. Un relais serveur privé est nécessaire pour supprimer ce risque.
 
 Aucun appel de placement d’ordre chez un courtier n’a été identifié. L’application consomme des données publiques d’OKX, Kraken et Yahoo Finance ; Telegram est l’unique destination d’écriture et reste optionnelle. Aucun marché n’a été interrogé, aucun message Telegram envoyé et aucun ordre financier passé pendant les vérifications.
 
@@ -79,13 +79,17 @@ Il n’y a volontairement **pas de reprise automatique** : les fournisseurs peuv
 
 La page embarque Lightweight Charts `4.2.3`. Un `npm audit` ponctuel, exécuté dans un dossier temporaire avec cette version, a retourné **0 vulnérabilité connue** le 14 décembre 2026. Le registre npm renvoyait `5.4.0` comme version courante. La dépendance reste à mettre à jour et à tester lors d’une évolution planifiée ; elle n’a pas été remplacée dans cette réparation faute d’avis identifié et pour éviter un changement API non validé.
 
+### OPS-01 — Runtime des actions GitHub — corrigé
+
+Le déploiement Pages initial a réussi, mais ses annotations indiquaient que les actions épinglées ciblaient Node.js 20, désormais déprécié sur les runners et forcé vers Node.js 24. Les versions ont été mises à jour et restent épinglées par SHA immuable : `checkout` v7.0.1, `configure-pages` v6.0.0, `upload-pages-artifact` v5.0.0 et `deploy-pages` v5.0.1. Les trois actions JavaScript déclarent `node24` ; l’action composite d’upload utilise également `upload-artifact` v7.0.0 épinglée. Le nouveau déploiement devra confirmer la réussite après cette mise à jour.
+
 ### Correctif fonctionnel associé — alerte du graphique
 
 `graphAlert()` utilisait `rrT`/`tpRR` avant leur déclaration et pouvait échouer avant l’enregistrement. Les déclarations sont maintenant faites en premier ; la fonction attend le résultat de l’envoi Telegram et retourne séparément l’état de l’enregistrement local, de la tentative Telegram et de l’envoi confirmé. Le libellé distingue une alerte déclenchée d’un ordre exécuté.
 
 ## Vérifications effectuées
 
-- `node scripts/check-security.mjs` : **réussi**. Vérifie que les deux pages sont identiques, compile les deux scripts, recalcule leurs hashes CSP, vérifie les restrictions, teste `fetchJSON()` avec des réponses simulées (succès, HTTP 503, type non JSON et délai d’expiration), filtre des bougies OHLC valides/invalides et couvre le correctif de `graphAlert()` avec des dépendances simulées (enregistrement et résultat Telegram attendu). Aucun appel réseau réel n’est fait par ce test.
+- `node scripts/check-security.mjs` : **réussi**. Vérifie que les deux pages sont identiques, que les actions du workflow sont épinglées par SHA, compile les deux scripts, recalcule leurs hashes CSP, vérifie les restrictions, teste `fetchJSON()` avec des réponses simulées (succès, HTTP 503, type non JSON et délai d’expiration), filtre des bougies OHLC valides/invalides et couvre le correctif de `graphAlert()` avec des dépendances simulées (enregistrement et résultat Telegram attendu). Aucun appel réseau réel n’est fait par ce test.
 - `git diff --check` : **réussi**.
 - Recherche statique des sinks DOM, des gestionnaires HTML inline, des URL `javascript:`, des scripts distants, des usages de `eval`/`Function` et des écritures Telegram persistantes : aucun nouveau vecteur non traité identifié dans les fichiers audités.
 - Audit npm temporaire de `lightweight-charts@4.2.3` : **0 avis connus** au moment du contrôle.

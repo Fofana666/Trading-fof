@@ -18,7 +18,7 @@ Avec Node.js 18 ou plus récent :
 node scripts/check-security.mjs
 ```
 
-Ce contrôle vérifie les hashes CSP et la syntaxe des scripts, exerce le wrapper réseau avec des réponses simulées, teste le filtrage OHLC et le correctif de `graphAlert()`, puis vérifie la synchronisation des deux pages. Il n’effectue aucun appel de marché ni envoi Telegram et ne remplace pas un test d’intrusion dans un navigateur.
+Ce contrôle vérifie les hashes CSP et la syntaxe des scripts, les SHA épinglés du workflow, exerce le wrapper réseau avec des réponses simulées, teste le filtrage OHLC et le correctif de `graphAlert()`, puis vérifie la synchronisation des deux pages. Il n’effectue aucun appel de marché ni envoi Telegram et ne remplace pas un test d’intrusion dans un navigateur.
 
 ## Limites de sécurité importantes
 

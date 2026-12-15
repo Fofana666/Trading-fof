@@ -6,7 +6,11 @@ import vm from 'node:vm';
 
 const index = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
 const alias = readFileSync(new URL('../SignauxLive.html', import.meta.url), 'utf8');
+const workflow = readFileSync(new URL('../.github/workflows/pages.yml', import.meta.url), 'utf8');
 assert.equal(alias, index, 'SignauxLive.html must stay synchronized with the deployed index.html');
+const actionRefs = [...workflow.matchAll(/^\s*uses:\s*([^\s#]+)/gm)].map(match => match[1]);
+assert.equal(actionRefs.length, 4, 'Unexpected GitHub Actions workflow dependencies');
+assert(actionRefs.every(ref => /^actions\/[a-z-]+@[0-9a-f]{40}$/.test(ref)), 'Every workflow action must be pinned to a full commit SHA');
 
 const scripts = [...index.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)];
 assert.equal(scripts.length, 2, 'Expected the bundled chart library and the app script');
@@ -146,5 +150,5 @@ assert.equal(telegramFinished, true);
 assert.equal(telegramAlert.telegramAttempted, true);
 assert.equal(telegramAlert.telegramSent, true);
 
-console.log('Security checks passed: synchronized pages, script syntax/CSP hashes, restricted CSP, fetch timeout/privacy settings, OHLC validation, graph-alert regression, and no legacy Telegram persistence or inline handlers.');
+console.log('Security checks passed: synchronized pages, pinned workflow actions, script syntax/CSP hashes, restricted CSP, fetch timeout/privacy settings, OHLC validation, graph-alert regression, and no legacy Telegram persistence or inline handlers.');
 console.log('Note: automated checks do not prove the absence of all vulnerabilities or replace a browser penetration test.');
