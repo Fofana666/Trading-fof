@@ -10,7 +10,7 @@
 - Analyse des données de marché externes et des données restaurées depuis `localStorage`.
 - Vérification ponctuelle de la dépendance intégrée `lightweight-charts@4.2.3` avec le registre npm.
 
-Le workflow Pages publie seulement `index.html` et `.nojekyll`. Les deux pages du dépôt sont synchronisées. Aucun backend n’est présent. Les repères du graphique sont des signaux courants, pas des ordres exécutés ; aucun historique fabriqué ni backtest n’a été ajouté.
+Le workflow Pages publie seulement `index.html` et `.nojekyll`. Les deux pages du dépôt sont synchronisées. L’interface reste statique sur GitHub Pages ; l’authentification email/mot de passe repose maintenant sur un projet Supabase Auth séparé, sans backend applicatif ni contrôle serveur de l’accès à la page. Les repères du graphique sont des signaux courants, pas des ordres exécutés ; aucun historique fabriqué ni backtest n’a été ajouté.
 
 ## Résumé exécutif
 
@@ -18,7 +18,7 @@ Les défauts de rendu DOM et de confiance dans les données locales relevés lor
 
 La politique CSP a été ajoutée au document avec des hashes pour les deux scripts inline et une liste restrictive de destinations réseau. Les actions GitHub du workflow ont également été mises à jour vers des versions épinglées compatibles Node.js 24 après un avertissement de dépréciation du runtime Node.js 20. Le token Telegram n’est plus conservé dans `localStorage`, mais **il ne peut pas être gardé secret dans une application statique** : une alerte Telegram appelle directement l’API depuis le navigateur et le token reste visible au client ainsi que dans la requête. Un relais serveur privé est nécessaire pour supprimer ce risque.
 
-Aucun appel de placement d’ordre chez un courtier n’a été identifié. L’application consomme des données publiques d’OKX, Kraken et Yahoo Finance ; Telegram est l’unique destination d’écriture et reste optionnelle. Aucun marché n’a été interrogé, aucun message Telegram envoyé et aucun ordre financier passé pendant les vérifications.
+Aucun appel de placement d’ordre chez un courtier n’a été identifié. L’application lit les données publiques d’OKX, Kraken et Yahoo Finance ; Supabase Auth gère les comptes séparés et Telegram reste une destination d’écriture optionnelle pour les alertes. Aucun marché n’a été interrogé, aucune inscription Supabase ni aucun message Telegram n’a été effectué, et aucun ordre financier n’a été passé pendant les vérifications.
 
 ## Constats et mesures
 
@@ -63,11 +63,19 @@ Les anciennes versions stockaient le token et le chat ID en clair dans `localSto
 
 ### SEC-04 — CSP absente — corrigée côté document, limites d’hébergement
 
-Une CSP hashée est maintenant déclarée dans `index.html` et la même politique se trouve dans `SignauxLive.html` : `default-src 'none'`, interdiction des objets, formulaires et frames imbriquées, scripts autorisés uniquement par hashes SHA-256, connexions limitées aux hôtes OKX/Kraken/Yahoo/Telegram, ainsi que `base-uri 'none'` et `upgrade-insecure-requests`. Une politique `no-referrer` est aussi déclarée.
+Une CSP hashée est maintenant déclarée dans `index.html` et la même politique se trouve dans `SignauxLive.html` : `default-src 'none'`, interdiction des objets, formulaires et frames imbriquées, scripts autorisés uniquement par hashes SHA-256, connexions limitées aux hôtes OKX/Kraken/Yahoo/Telegram et au projet Supabase Auth de Trading-fof, ainsi que `base-uri 'none'` et `upgrade-insecure-requests`. Une politique `no-referrer` est aussi déclarée.
 
 `'unsafe-inline'` reste présent pour les styles, nécessaires aux styles intégrés et aux styles attribués par l’interface ; il n’est pas autorisé pour les scripts. `scripts/check-security.mjs` recalcule les hashes et échoue s’ils ne correspondent plus aux scripts.
 
 **Limites GitHub Pages :** une balise meta ne peut pas fournir tous les en-têtes HTTP de sécurité et ne peut pas imposer `frame-ancestors`. Le workflow statique actuel ne configure pas d’en-têtes de réponse personnalisés ; la protection complète contre l’intégration en iframe et les en-têtes tels que `X-Content-Type-Options` exigent une plateforme ou un proxy qui les contrôle. La CSP meta est une défense en profondeur, pas un substitut à ces en-têtes.
+
+### AUTH-01 — Inscription email/mot de passe — intégrée avec limite côté client
+
+Un projet Supabase distinct, `trading-fof-auth` (`yxssdwryiiudtfdtmxmd`), est configuré pour les inscriptions email et l’URL GitHub Pages. Les comptes Trading-fof ne sont pas partagés avec RÉVISION INFAS. Le navigateur n’embarque qu’une clé Supabase publishable, prévue pour être publique ; aucune clé `secret` ou `service_role` n’est présente dans le dépôt. Le mot de passe n’est jamais écrit dans le stockage local ; le jeton de session l’est pour permettre de restaurer la connexion, avec renouvellement par l’API Auth.
+
+**Limites importantes :** GitHub Pages livre le HTML/JavaScript à tous les visiteurs. Le verrouillage au démarrage masque l’interface, mais reste du code client modifiable et ne constitue pas un contrôle d’accès serveur ; il ne protège ni le code source ni des données/ressources publiques. Ne pas y placer de contenu privé. Pour imposer réellement l’accès, il faudra un backend/proxy authentifié ou un hébergement capable de protéger la page côté serveur. La confirmation email est désactivée (auto-confirmation) ; la récupération de mot de passe et la vérification d’adresse ne sont pas configurées et nécessiteraient un SMTP fiable. Le stockage local des jetons reste exposé à tout script exécuté sur la même origine.
+
+Le projet Auth a été créé et configuré, mais aucune inscription réelle ni aucun test de connexion contre Supabase n’a été effectué pendant les vérifications automatisées.
 
 ### OBS-01 — Appels réseau sans délai — corrigé partiellement
 
@@ -89,7 +97,7 @@ Le premier déploiement Pages a réussi, mais ses annotations indiquaient que le
 
 ## Vérifications effectuées
 
-- `node scripts/check-security.mjs` : **réussi**. Vérifie que les deux pages sont identiques, que les actions du workflow sont épinglées par SHA, compile les deux scripts, recalcule leurs hashes CSP, vérifie les restrictions, teste `fetchJSON()` avec des réponses simulées (succès, HTTP 503, type non JSON et délai d’expiration), valide les paramètres de capital/risque, filtre des bougies OHLC valides/invalides, teste la déduplication des requêtes de bougies au sein d’un scan et couvre le correctif de `graphAlert()` avec des dépendances simulées (enregistrement et résultat Telegram attendu). Aucun appel réseau réel n’est fait par ce test.
+- `node scripts/check-security.mjs` : **réussi**. Vérifie que les deux pages sont identiques, que les actions du workflow sont épinglées par SHA, compile les deux scripts, recalcule leurs hashes CSP, vérifie les restrictions et le verrouillage initial, teste `fetchJSON()` avec des réponses simulées (succès, HTTP 204, HTTP 503, type non JSON et délai d’expiration), valide les paramètres de capital/risque, filtre des bougies OHLC valides/invalides, teste le client Supabase Auth avec un réseau simulé (inscription/connexion/renouvellement/déconnexion, restauration/normalisation de session et protection contre une réponse de renouvellement tardive après déconnexion), la déduplication des requêtes de bougies et le correctif de `graphAlert()`. Aucun appel réseau réel ni inscription de compte n’est fait par ce test.
 - `git diff --check` : **réussi**.
 - Workflow GitHub Pages `49519949081` : **build et déploiement réussis** sur le commit `3f110da`; aucune annotation de dépréciation Node.js dans ce run.
 - Recherche statique des sinks DOM, des gestionnaires HTML inline, des URL `javascript:`, des scripts distants, des usages de `eval`/`Function` et des écritures Telegram persistantes : aucun nouveau vecteur non traité identifié dans les fichiers audités.
@@ -100,6 +108,8 @@ Le premier déploiement Pages a réussi, mais ses annotations indiquaient que le
 ## Actions restantes recommandées
 
 1. Pour une vraie protection du token Telegram, retirer l’appel direct et le remplacer par un relais serveur privé ; sinon, conserver l’avertissement et employer un bot à privilèges minimaux.
-2. Si l’hébergement évolue, imposer les en-têtes HTTP de sécurité côté plateforme/proxy, notamment `frame-ancestors`/`X-Frame-Options` et `X-Content-Type-Options`.
-3. Revoir périodiquement la CSP, les fournisseurs de données et la version de Lightweight Charts ; recalculer les hashes en exécutant `node scripts/check-security.mjs` après toute modification des scripts inline.
-4. Effectuer un test dans un navigateur réel avant tout usage de Telegram ou décision financière. Les résultats restent informatifs et ne représentent pas des ordres exécutés.
+2. Pour vérifier les emails et permettre la récupération des mots de passe, configurer un fournisseur SMTP fiable dans le projet Auth ; l’auto-confirmation actuelle accepte des emails non vérifiés.
+3. Pour réellement protéger l’application, remplacer le simple verrouillage client par un hébergement ou un proxy qui vérifie la session côté serveur.
+4. Si l’hébergement évolue, imposer les en-têtes HTTP de sécurité côté plateforme/proxy, notamment `frame-ancestors`/`X-Frame-Options` et `X-Content-Type-Options`.
+5. Revoir périodiquement la CSP, les fournisseurs de données et la version de Lightweight Charts ; recalculer les hashes en exécutant `node scripts/check-security.mjs` après toute modification des scripts inline.
+6. Effectuer un test dans un navigateur réel avant tout usage de Telegram ou décision financière. Les résultats restent informatifs et ne représentent pas des ordres exécutés.

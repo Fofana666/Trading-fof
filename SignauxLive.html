@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; manifest-src 'none'; media-src 'none'; script-src 'sha256-wfRLJgUng08jUkDc/HFMxtYdvIUmCk/Pd9I9PXLPSNc=' 'sha256-CDOhuScwYd7biQLwZrxEdzdk0yqtz/ddzkmr0E5vMrA='; style-src 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src https://www.okx.com https://api.kraken.com https://query1.finance.yahoo.com https://api.telegram.org; upgrade-insecure-requests">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; manifest-src 'none'; media-src 'none'; script-src 'sha256-wfRLJgUng08jUkDc/HFMxtYdvIUmCk/Pd9I9PXLPSNc=' 'sha256-DtkzaJIulnJm70RwYjVoOFzlXk2nkvU+xQDabfiA4h4='; style-src 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src https://www.okx.com https://api.kraken.com https://query1.finance.yahoo.com https://api.telegram.org https://yxssdwryiiudtfdtmxmd.supabase.co; upgrade-insecure-requests">
 <title>Signaux Trading — Live (graphique → signal)</title>
 <style>
   :root{ --bg:#0d1117; --panel:#161b22; --panel2:#1c232c; --line:#2b3440;
@@ -90,13 +90,54 @@
   .sec-h{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}
   details{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:9px 10px;margin-top:8px}
   summary{cursor:pointer;font-weight:700;font-size:12.5px}
+  body.auth-locked> :not(#authGate){display:none!important}
+  .auth-gate{display:none;min-height:100vh;place-items:center;padding:18px;background:var(--bg)}
+  body.auth-locked #authGate{display:grid}
+  .auth-card{width:min(100%,440px);background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:20px;box-shadow:0 18px 55px #0008}
+  .auth-card h1{font-size:22px;margin:0 0 5px}
+  .auth-card .sub{margin:0 0 16px}
+  .auth-switch{display:grid;grid-template-columns:1fr 1fr;gap:7px;margin-bottom:14px}
+  .auth-switch button{background:var(--panel2);border:1px solid var(--line);color:var(--muted);padding:9px}
+  .auth-switch button.on{background:var(--blue);border-color:var(--blue);color:#fff}
+  .auth-card label{margin-top:10px}
+  .auth-card input{margin-bottom:3px}
+  .auth-card .note,.auth-card .err{display:block;margin-top:10px;white-space:pre-line}
+  #authUserBar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 10px;padding:8px 10px;border:1px solid var(--line);border-radius:9px;background:var(--panel)}
+  #authUserBar .spacer{flex:1}
+  button:disabled{cursor:wait;opacity:.65}
 </style>
 </head>
-<body>
+<body class="auth-locked">
+<div id="authGate" class="auth-gate">
+  <section class="auth-card" aria-labelledby="authTitle">
+    <h1 id="authTitle">📈 Trading-fof</h1>
+    <p class="sub">Connecte-toi ou crée un compte avec ton adresse email et un mot de passe.</p>
+    <div class="auth-switch" role="tablist" aria-label="Authentification">
+      <button type="button" id="authModeLogin" class="on" aria-pressed="true">Connexion</button>
+      <button type="button" id="authModeSignup" aria-pressed="false">Créer un compte</button>
+    </div>
+    <form id="authForm" autocomplete="on">
+      <label for="authEmail">Email</label>
+      <input id="authEmail" type="email" inputmode="email" autocomplete="username" maxlength="254" required>
+      <label for="authPassword">Mot de passe</label>
+      <input id="authPassword" type="password" autocomplete="current-password" minlength="8" maxlength="128" required>
+      <div id="authConfirmWrap" class="hidden">
+        <label for="authConfirm">Confirmer le mot de passe</label>
+        <input id="authConfirm" type="password" autocomplete="new-password" minlength="8" maxlength="128">
+      </div>
+      <div class="btn-row"><button id="authSubmit" class="btn-main" type="submit">Se connecter</button></div>
+    </form>
+    <div id="authStatus" class="note" role="status" aria-live="polite"></div>
+    <p class="note">Les comptes Trading-fof sont séparés de ceux de RÉVISION INFAS.</p>
+    <p class="note">L’inscription est immédiate sans vérification email. La réinitialisation du mot de passe n’est pas disponible.</p>
+    <p class="note">Important : GitHub Pages ne protège pas le HTML côté serveur. Cette connexion masque l’interface, mais le code du site reste public.</p>
+  </section>
+</div>
 <div class="toast" id="toastBox"></div>
 
 <h1>📈 Signaux Trading — Live</h1>
 <div class="sub">L'appli va chercher les graphiques elle-même, applique <b>la stratégie de la session asiatique (00:00–08:00) en M15</b> et te donne le signal clair : order block, entrée, stop, sortie. Elle peut <b>surveiller les 9 marchés en même temps</b> et t'alerter.</div>
+<div id="authUserBar"><span>Connecté : <b id="authUserEmail"></b></span><span class="spacer"></span><button id="authSignOut" class="btn-ghost" type="button">Déconnexion</button></div>
 
 <div class="tabs">
   <button class="tab on" id="tabScan">🔔 Alertes</button>
@@ -392,6 +433,7 @@ async function fetchJSON(url, init={}, source='API'){
     const response = await fetch(url, { ...init, signal:controller.signal, cache:'no-store',
       credentials:'omit', referrerPolicy:'no-referrer', redirect:'error' });
     if(!response.ok) throw new Error(source + ': HTTP ' + response.status);
+    if(response.status === 204) return null;
     const type = response.headers && response.headers.get('content-type');
     if(type && !/\bjson\b/i.test(type)) throw new Error(source + ': réponse non JSON');
     return await response.json();
@@ -400,6 +442,43 @@ async function fetchJSON(url, init={}, source='API'){
     throw e;
   }finally{ clearTimeout(timer); }
 }
+const AUTH_BASE_URL = 'https://yxssdwryiiudtfdtmxmd.supabase.co';
+// Publishable keys are public by design; never place a Supabase secret/service-role key in this page.
+const AUTH_PUBLISHABLE_KEY = 'sb_publishable_H_V9Xa1KLXaJGMQD29Gtug__ChQIhIm';
+const AUTH_REDIRECT_URL = 'https://fofana666.github.io/Trading-fof/';
+const AUTH_SESSION_KEY = 'trading_fof_auth_session_v1';
+function createSupabaseAuthClient(projectUrl, publishableKey, requestJSON=fetchJSON){
+  const root = String(projectUrl).replace(/\/+$/, '') + '/auth/v1';
+  const request = (path, method, body, accessToken)=>{
+    const headers = { apikey:publishableKey, 'Content-Type':'application/json' };
+    if(accessToken) headers.Authorization = 'Bearer ' + accessToken;
+    const init = { method, headers };
+    if(body !== undefined) init.body = JSON.stringify(body);
+    return requestJSON(root + path, init, 'Supabase Auth');
+  };
+  return {
+    signUp:(email,password,redirectTo)=> request('/signup' + (redirectTo ? '?redirect_to=' + encodeURIComponent(redirectTo) : ''), 'POST', { email,password }),
+    signIn:(email,password)=> request('/token?grant_type=password', 'POST', { email,password }),
+    refresh:refreshToken=> request('/token?grant_type=refresh_token', 'POST', { refresh_token:refreshToken }),
+    getUser:accessToken=> request('/user', 'GET', undefined, accessToken),
+    signOut:accessToken=> request('/logout', 'POST', undefined, accessToken)
+  };
+}
+function normalizeAuthSession(raw){
+  if(!isRecord(raw)) return null;
+  const user = isRecord(raw.user) ? raw.user : {};
+  const accessToken = boundedText(raw.access_token ?? raw.accessToken, 4096);
+  const refreshToken = boundedText(raw.refresh_token ?? raw.refreshToken, 4096);
+  const userId = boundedText(user.id ?? raw.userId, 128);
+  const email = boundedText(user.email ?? raw.email, 254);
+  const explicitExpiry = finiteValue(raw.expires_at ?? raw.expiresAt);
+  const expiresIn = finiteValue(raw.expires_in ?? raw.expiresIn);
+  const expiresAt = explicitExpiry !== null ? Math.floor(explicitExpiry)
+    : expiresIn !== null && expiresIn > 0 ? Math.floor(Date.now()/1000 + expiresIn) : null;
+  if(!accessToken || !refreshToken || !userId || !email || !Number.isSafeInteger(expiresAt) || expiresAt <= 0) return null;
+  return { accessToken, refreshToken, expiresAt, user:{ id:userId, email } };
+}
+const AUTH_CLIENT = createSupabaseAuthClient(AUTH_BASE_URL, AUTH_PUBLISHABLE_KEY);
 const MARKETS = [
   { id:'PAXG-USDT', name:'Or (PAXG/USDT) — proxy XAUUSD · OKX',  src:'okx',    dec:2 },
   { id:'XAUUSD',    name:'Or (PAXG/USD) — Kraken',               src:'kraken', dec:2 },
@@ -3495,6 +3574,218 @@ $('#tabHist').addEventListener('click', ()=> showView('hist'));
   }
   setAuto(parseInt($('#autoSel').value, 10) || 0);
 })();
+
+/* --- authentification Supabase : comptes isolés pour Trading-fof --- */
+let AUTH_SESSION = null, AUTH_REFRESH_TIMER = null, AUTH_REFRESHING = false, AUTH_RESTORING = false, AUTH_RESTORE_PENDING = false, AUTH_MODE = 'login', AUTH_GENERATION = 0;
+function authSetStatus(message, state='note'){
+  const el = $('#authStatus'); if(!el) return;
+  el.textContent = String(message || '');
+  el.className = state === 'error' ? 'err' : 'note';
+}
+function authSetMode(mode){
+  AUTH_MODE = mode === 'signup' ? 'signup' : 'login';
+  const signingUp = AUTH_MODE === 'signup';
+  $('#authModeLogin').classList.toggle('on', !signingUp);
+  $('#authModeLogin').setAttribute('aria-pressed', String(!signingUp));
+  $('#authModeSignup').classList.toggle('on', signingUp);
+  $('#authModeSignup').setAttribute('aria-pressed', String(signingUp));
+  $('#authConfirmWrap').classList.toggle('hidden', !signingUp);
+  $('#authConfirm').required = signingUp;
+  $('#authPassword').autocomplete = signingUp ? 'new-password' : 'current-password';
+  $('#authPassword').minLength = signingUp ? 8 : 0;
+  $('#authSubmit').textContent = signingUp ? 'Créer mon compte' : 'Se connecter';
+  $('#authPassword').value = ''; $('#authConfirm').value = '';
+  authSetStatus('');
+}
+function authSetBusy(busy){
+  ['authModeLogin','authModeSignup','authEmail','authPassword','authConfirm','authSubmit'].forEach(id=>{
+    const el = $('#' + id); if(el) el.disabled = !!busy;
+  });
+}
+function authShowGate(message=''){
+  document.body.classList.add('auth-locked');
+  authSetMode('login');
+  authSetStatus(message);
+}
+function authSaveSession(raw){
+  const session = normalizeAuthSession(raw);
+  if(!session) return null;
+  AUTH_SESSION = session;
+  return { session, persisted:storageSet(AUTH_SESSION_KEY, JSON.stringify(session)) };
+}
+function authClearSession(){
+  AUTH_GENERATION++;
+  if(AUTH_REFRESH_TIMER){ clearTimeout(AUTH_REFRESH_TIMER); AUTH_REFRESH_TIMER = null; }
+  AUTH_SESSION = null;
+  storageRemove(AUTH_SESSION_KEY);
+}
+function authUnlock(session, notice=''){
+  AUTH_SESSION = session;
+  $('#authUserEmail').textContent = session.user.email;
+  $('#authPassword').value = ''; $('#authConfirm').value = '';
+  document.body.classList.remove('auth-locked');
+  authSetStatus('');
+  if(notice) toast(notice, 'watch');
+  scheduleAuthRefresh(session);
+}
+function authErrorMessage(error, mode){
+  const message = String(error && error.message || error || '');
+  if(/HTTP 429/.test(message)) return 'Trop de tentatives. Attends un peu avant de réessayer.';
+  if(/HTTP (400|401|403|422)/.test(message))
+    return mode === 'signup' ? 'Inscription impossible. Vérifie l’adresse email et le mot de passe (8 caractères minimum).' : 'Email ou mot de passe incorrect.';
+  if(/délai de réponse dépassé|Failed to fetch|NetworkError/i.test(message)) return 'Le service de connexion ne répond pas. Vérifie ta connexion puis réessaie.';
+  return 'Connexion indisponible pour le moment. Réessaie plus tard.';
+}
+async function authRenewSession(expected){
+  if(AUTH_REFRESHING || !AUTH_SESSION || AUTH_SESSION.refreshToken !== expected.refreshToken) return;
+  const generation = AUTH_GENERATION;
+  AUTH_REFRESHING = true;
+  try{
+    const next = normalizeAuthSession(await AUTH_CLIENT.refresh(expected.refreshToken));
+    if(generation !== AUTH_GENERATION || !AUTH_SESSION || AUTH_SESSION.refreshToken !== expected.refreshToken) return;
+    if(!next) throw new Error('Réponse de renouvellement invalide.');
+    const saved = authSaveSession(next);
+    if(!saved) throw new Error('Session utilisateur invalide.');
+    authUnlock(saved.session, saved.persisted ? '' : 'Session valable dans cet onglet uniquement : le stockage local est indisponible.');
+  }catch(e){
+    if(generation !== AUTH_GENERATION) return;
+    const current = AUTH_SESSION;
+    if(current && current.refreshToken === expected.refreshToken){
+      const remaining = current.expiresAt*1000 - Date.now();
+      if(remaining > 0){
+        AUTH_REFRESH_TIMER = setTimeout(()=> authRenewSession(current), Math.max(1000,Math.min(30000,remaining)));
+        toast('Renouvellement de session temporairement indisponible ; nouvel essai programmé.', 'watch');
+      } else {
+        authClearSession(); authShowGate('Ta session a expiré. Reconnecte-toi pour continuer.');
+      }
+    }
+  }finally{ AUTH_REFRESHING = false; }
+}
+function scheduleAuthRefresh(session){
+  if(AUTH_REFRESH_TIMER) clearTimeout(AUTH_REFRESH_TIMER);
+  const delay = Math.max(1000, session.expiresAt*1000 - Date.now() - 60000);
+  AUTH_REFRESH_TIMER = setTimeout(()=> authRenewSession(session), delay);
+}
+async function authRestoreSession(){
+  if(AUTH_RESTORING){ AUTH_RESTORE_PENDING = true; return; }
+  AUTH_RESTORING = true;
+  const generation = AUTH_GENERATION;
+  let candidate = normalizeAuthSession(storageJSON(AUTH_SESSION_KEY, null));
+  authSetBusy(true);
+  try{
+    if(!candidate){ authClearSession(); authShowGate(); return; }
+    authSetStatus('Vérification de la session…');
+    if(candidate.expiresAt <= Math.floor(Date.now()/1000) + 60){
+      const refreshed = normalizeAuthSession(await AUTH_CLIENT.refresh(candidate.refreshToken));
+      if(generation !== AUTH_GENERATION) return;
+      if(!refreshed) throw new Error('Session expirée.');
+      candidate = refreshed;
+    }
+    let user;
+    try{
+      user = await AUTH_CLIENT.getUser(candidate.accessToken);
+      if(generation !== AUTH_GENERATION) return;
+    }catch(e){
+      if(generation !== AUTH_GENERATION) return;
+      if(!/HTTP 401/.test(String(e && e.message)) || !candidate.refreshToken) throw e;
+      const refreshed = normalizeAuthSession(await AUTH_CLIENT.refresh(candidate.refreshToken));
+      if(generation !== AUTH_GENERATION) return;
+      if(!refreshed) throw new Error('Session expirée.');
+      candidate = refreshed;
+      user = await AUTH_CLIENT.getUser(candidate.accessToken);
+      if(generation !== AUTH_GENERATION) return;
+    }
+    if(!isRecord(user) || !boundedText(user.id,128) || !boundedText(user.email,254)) throw new Error('Session utilisateur invalide.');
+    const saved = authSaveSession({ ...candidate, user:{ id:user.id, email:user.email } });
+    if(!saved) throw new Error('Session utilisateur invalide.');
+    authUnlock(saved.session, saved.persisted ? '' : 'Session valable dans cet onglet uniquement : le stockage local est indisponible.');
+  }catch(e){
+    if(generation !== AUTH_GENERATION) return;
+    if(/HTTP (400|401|403|422)|Session expirée/.test(String(e && e.message))) authClearSession();
+    else if(candidate) authSaveSession(candidate);
+    authShowGate('Session impossible à vérifier. Vérifie ta connexion ou reconnecte-toi.');
+  }finally{
+    AUTH_RESTORING = false;
+    authSetBusy(false);
+    if(AUTH_RESTORE_PENDING){ AUTH_RESTORE_PENDING = false; void authRestoreSession(); }
+  }
+}
+async function authHandleSubmit(event){
+  event.preventDefault();
+  const emailInput = $('#authEmail');
+  emailInput.value = emailInput.value.trim();
+  if(!$('#authForm').reportValidity()) return;
+  const email = emailInput.value.toLowerCase(), password = $('#authPassword').value;
+  if(AUTH_MODE === 'signup' && password !== $('#authConfirm').value){
+    authSetStatus('Les deux mots de passe ne correspondent pas.', 'error');
+    $('#authConfirm').focus(); return;
+  }
+  const mode = AUTH_MODE, generation = AUTH_GENERATION;
+  authSetBusy(true);
+  authSetStatus(mode === 'signup' ? 'Création du compte…' : 'Connexion…');
+  try{
+    const raw = mode === 'signup'
+      ? await AUTH_CLIENT.signUp(email, password, AUTH_REDIRECT_URL)
+      : await AUTH_CLIENT.signIn(email, password);
+    if(generation !== AUTH_GENERATION) return;
+    let session = normalizeAuthSession(raw);
+    if(!session){
+      if(mode === 'signup'){
+        authSetMode('login'); emailInput.value = email;
+        authSetStatus('Si l’inscription a été acceptée, connecte-toi avec cette adresse.');
+        return;
+      }
+      throw new Error('Réponse de connexion invalide.');
+    }
+    const user = await AUTH_CLIENT.getUser(session.accessToken);
+    if(generation !== AUTH_GENERATION) return;
+    if(!isRecord(user) || !boundedText(user.id,128) || !boundedText(user.email,254)) throw new Error('Session utilisateur invalide.');
+    const saved = authSaveSession({ ...session, user:{ id:user.id, email:user.email } });
+    if(!saved) throw new Error('Session invalide.');
+    authUnlock(saved.session, saved.persisted ? '' : 'Session valable dans cet onglet uniquement : le stockage local est indisponible.');
+  }catch(e){ if(generation === AUTH_GENERATION) authSetStatus(authErrorMessage(e, mode), 'error'); }
+  finally{ if(generation === AUTH_GENERATION) authSetBusy(false); }
+}
+async function authSignOut(){
+  const current = AUTH_SESSION;
+  authClearSession();
+  authShowGate('Déconnexion effectuée.');
+  if(current){ try{ await AUTH_CLIENT.signOut(current.accessToken); }catch(e){} }
+}
+function initAuthentication(){
+  $('#authModeLogin').addEventListener('click', ()=> authSetMode('login'));
+  $('#authModeSignup').addEventListener('click', ()=> authSetMode('signup'));
+  $('#authForm').addEventListener('submit', authHandleSubmit);
+  $('#authSignOut').addEventListener('click', ()=>{ void authSignOut(); });
+  window.addEventListener('storage', event=>{
+    if(event.key !== AUTH_SESSION_KEY) return;
+    if(!event.newValue){
+      authClearSession();
+      authShowGate('Tu as été déconnecté dans un autre onglet.');
+      if(!AUTH_RESTORING) authSetBusy(false);
+      return;
+    }
+    let shared = null;
+    try{ shared = normalizeAuthSession(JSON.parse(event.newValue)); }catch(e){}
+    if(!shared){
+      authClearSession(); authShowGate('Session invalide. Reconnecte-toi.');
+      if(!AUTH_RESTORING) authSetBusy(false);
+      return;
+    }
+    AUTH_GENERATION++;
+    if(AUTH_REFRESH_TIMER){ clearTimeout(AUTH_REFRESH_TIMER); AUTH_REFRESH_TIMER = null; }
+    AUTH_SESSION = shared;
+    if(document.body.classList.contains('auth-locked')) void authRestoreSession();
+    else { $('#authUserEmail').textContent = shared.user.email; scheduleAuthRefresh(shared); }
+  });
+  document.addEventListener('visibilitychange', ()=>{
+    if(document.visibilityState === 'visible' && AUTH_SESSION && AUTH_SESSION.expiresAt*1000-Date.now() <= 60000)
+      void authRenewSession(AUTH_SESSION);
+  });
+  authSetMode('login');
+  void authRestoreSession();
+}
+initAuthentication();
 
 </script>
 </body>

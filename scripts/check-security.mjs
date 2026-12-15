@@ -34,7 +34,8 @@ assert.deepEqual(directives.get('connect-src'), [
   'https://www.okx.com',
   'https://api.kraken.com',
   'https://query1.finance.yahoo.com',
-  'https://api.telegram.org'
+  'https://api.telegram.org',
+  'https://yxssdwryiiudtfdtmxmd.supabase.co'
 ], 'Unexpected network destination in connect-src');
 assert(directives.get('style-src')?.includes("'unsafe-inline'"), 'Inline styles are required by the current static UI');
 assert(!directives.get('script-src')?.includes("'unsafe-inline'"), 'Inline scripts must remain hash-authorized, not broadly enabled');
@@ -63,6 +64,16 @@ assert.doesNotMatch(app, /\beval\s*\(|\bnew\s+Function\s*\(|document\.write\s*\(
 const markup = index.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '');
 assert.doesNotMatch(markup, /\bon[a-z]+\s*=/i, 'Inline HTML event handler found');
 assert.doesNotMatch(markup, /javascript\s*:/i, 'javascript: URL found');
+assert.match(markup, /<body\s+class="auth-locked">/i, 'The interface must start behind the authentication gate');
+assert.match(markup, /id="authGate"/);
+assert.match(markup, /id="authEmail" type="email"[^>]*required/);
+assert.match(markup, /id="authPassword" type="password"/);
+assert.match(markup, /id="authConfirm" type="password"/);
+assert.match(app, /AUTH_CLIENT\.signUp\(email, password, AUTH_REDIRECT_URL\)/);
+assert.match(app, /AUTH_CLIENT\.signIn\(email, password\)/);
+assert.match(app, /AUTH_MODE === 'signup' && password !== \$\('#authConfirm'\)\.value/);
+assert.match(app, /const AUTH_PUBLISHABLE_KEY = 'sb_publishable_[A-Za-z0-9_-]+';/, 'Only a publishable Supabase key may be embedded');
+assert.doesNotMatch(app, /sb_secret_|SUPABASE_SERVICE_ROLE/i, 'A Supabase secret/service-role key must never be shipped to the browser');
 
 // Exercise the network wrapper with stubbed fetch: no network traffic is made.
 const wrapperStart = app.indexOf('const API_TIMEOUT_MS =');
@@ -87,6 +98,10 @@ assert.equal(sentOptions.referrerPolicy, 'no-referrer');
 assert.equal(sentOptions.redirect, 'error');
 networkContext.fetch = async () => ({ ok: false, status: 503, headers: { get: () => 'application/json' }, json: async () => ({}) });
 await assert.rejects(networkContext.fetchJSONUnderTest('https://www.okx.com/test'), /HTTP 503/);
+let parsedEmptyResponse = false;
+networkContext.fetch = async () => ({ ok: true, status: 204, headers: { get: () => null }, json: async () => { parsedEmptyResponse = true; throw new Error('empty response'); } });
+assert.equal(await networkContext.fetchJSONUnderTest('https://www.okx.com/test'), null, '204 responses must not be JSON-parsed');
+assert.equal(parsedEmptyResponse, false);
 networkContext.fetch = async () => ({ ok: true, status: 200, headers: { get: () => 'text/html' }, json: async () => ({}) });
 await assert.rejects(networkContext.fetchJSONUnderTest('https://www.okx.com/test'), /réponse non JSON/);
 networkContext.fetch = (_url, options) => new Promise((_resolve, reject) => {
@@ -116,6 +131,135 @@ for(const [balance, risk, reason] of [
   ['1000', '1xyz', /Risque invalide/], ['1000', 'Infinity', /Risque invalide/],
   ['1e16', '1', /Capital invalide/], ['1e8', '1e10', /plage calculable/]
 ]) assert.throws(() => validationContext.validateRiskParametersUnderTest(balance, risk), reason);
+
+// Exercise the Supabase Auth REST wrapper using a stub; credentials never leave this test.
+const authClientStart = app.indexOf('function createSupabaseAuthClient(');
+const authClientEnd = app.indexOf('\nconst AUTH_CLIENT =', authClientStart);
+assert(authClientStart >= 0 && authClientEnd > authClientStart, 'Could not isolate Supabase Auth client');
+const authContext = vm.createContext({});
+vm.runInContext(`${app.slice(helperStart, helperEnd)}\n${app.slice(authClientStart, authClientEnd)}\nglobalThis.createAuthClientUnderTest = createSupabaseAuthClient;\nglobalThis.normalizeAuthSessionUnderTest = normalizeAuthSession;`, authContext);
+const authCalls = [];
+const authClient = authContext.createAuthClientUnderTest('https://auth.test/', 'sb_publishable_test', async (url, init, source) => {
+  authCalls.push({ url, init, source });
+  return {};
+});
+await authClient.signUp('trader@example.test', 'A-strong-test-password', 'https://site.test/Trading-fof/');
+assert.equal(authCalls.at(-1).url, 'https://auth.test/auth/v1/signup?redirect_to=https%3A%2F%2Fsite.test%2FTrading-fof%2F');
+assert.equal(authCalls.at(-1).init.headers.apikey, 'sb_publishable_test');
+assert.equal(authCalls.at(-1).init.headers.Authorization, undefined);
+assert.deepEqual(JSON.parse(authCalls.at(-1).init.body), { email:'trader@example.test', password:'A-strong-test-password' });
+assert.equal(authCalls.at(-1).source, 'Supabase Auth');
+await authClient.signIn('trader@example.test', 'A-strong-test-password');
+assert.match(authCalls.at(-1).url, /\/token\?grant_type=password$/);
+await authClient.refresh('refresh-secret-test');
+assert.deepEqual(JSON.parse(authCalls.at(-1).init.body), { refresh_token:'refresh-secret-test' });
+await authClient.getUser('access-secret-test');
+assert.equal(authCalls.at(-1).init.headers.Authorization, 'Bearer access-secret-test');
+await authClient.signOut('access-secret-test');
+assert.equal(authCalls.at(-1).url, 'https://auth.test/auth/v1/logout');
+const authSession = authContext.normalizeAuthSessionUnderTest({ access_token:'access-token', refresh_token:'refresh-token', expires_in:3600,
+  user:{ id:'user-123', email:'trader@example.test' } });
+assert.equal(authSession.accessToken, 'access-token');
+assert.equal(authSession.refreshToken, 'refresh-token');
+assert.equal(authSession.user.email, 'trader@example.test');
+assert.equal(Object.hasOwn(authSession, 'password'), false, 'Passwords must not be kept in the session record');
+assert.equal(authContext.normalizeAuthSessionUnderTest({ access_token:'a', user:{ id:'user-123', email:'trader@example.test' } }), null);
+
+// A completed refresh must not resurrect the session if logout happened while it was pending.
+const renewStart = app.indexOf('async function authRenewSession(expected){');
+const renewEnd = app.indexOf('\nfunction scheduleAuthRefresh(', renewStart);
+assert(renewStart >= 0 && renewEnd > renewStart, 'Could not isolate session renewal');
+let resolveRefresh;
+let persistedAfterLogout = 0, unlockedAfterLogout = 0;
+const liveSession = { ...authSession, expiresAt:Math.floor(Date.now()/1000)+3600 };
+authContext.AUTH_SESSION = liveSession;
+authContext.AUTH_GENERATION = 0;
+authContext.AUTH_REFRESHING = false;
+authContext.AUTH_REFRESH_TIMER = null;
+authContext.AUTH_CLIENT = { refresh:()=>new Promise(resolve=>{ resolveRefresh = resolve; }) };
+authContext.authSaveSession = session=>{ persistedAfterLogout++; return { session, persisted:true }; };
+authContext.authUnlock = ()=>{ unlockedAfterLogout++; };
+vm.runInContext(`${app.slice(renewStart, renewEnd)}\nglobalThis.renewAuthSessionUnderTest = authRenewSession;`, authContext);
+const pendingRefresh = authContext.renewAuthSessionUnderTest(liveSession);
+assert.equal(authContext.AUTH_REFRESHING, true);
+authContext.AUTH_GENERATION++;
+authContext.AUTH_SESSION = null;
+resolveRefresh({ access_token:'new-access', refresh_token:'new-refresh', expires_in:3600,
+  user:{ id:'user-123', email:'trader@example.test' } });
+await pendingRefresh;
+assert.equal(authContext.AUTH_SESSION, null, 'A stale refresh must not restore a logged-out user');
+assert.equal(persistedAfterLogout, 0);
+assert.equal(unlockedAfterLogout, 0);
+assert.equal(authContext.AUTH_REFRESHING, false);
+
+// Verify stored-session restore, expiry refresh, and stale-response cancellation.
+const restoreStart = app.indexOf('async function authRestoreSession(){');
+const restoreEnd = app.indexOf('\nasync function authHandleSubmit(', restoreStart);
+const normalizeStart = app.indexOf('function normalizeAuthSession(raw){');
+const normalizeEnd = app.indexOf('\nconst AUTH_CLIENT =', normalizeStart);
+assert(restoreStart >= 0 && restoreEnd > restoreStart && normalizeStart >= 0 && normalizeEnd > normalizeStart,
+  'Could not isolate session restoration');
+let restoreCandidate = null;
+const restoreUnlocks = [], restoreMessages = [], busyStates = [];
+const restoreContext = vm.createContext({
+  AUTH_SESSION_KEY:'test_auth_session',
+  storageJSON:(_key, fallback)=>restoreCandidate ?? fallback,
+  authSetBusy:busy=>busyStates.push(busy),
+  authSetStatus:()=>{},
+  authSaveSession:raw=>{
+    const session = restoreContext.normalizeAuthSessionUnderTest(raw);
+    if(!session) return null;
+    restoreContext.AUTH_SESSION = session;
+    return { session, persisted:true };
+  },
+  authClearSession:()=>{ restoreContext.AUTH_GENERATION++; restoreContext.AUTH_SESSION = null; },
+  authUnlock:session=>restoreUnlocks.push(session),
+  authShowGate:message=>restoreMessages.push(message)
+});
+vm.runInContext(`${app.slice(helperStart, helperEnd)}\n${app.slice(normalizeStart, normalizeEnd)}\n${app.slice(restoreStart, restoreEnd)}\nglobalThis.normalizeAuthSessionUnderTest = normalizeAuthSession;\nglobalThis.restoreAuthSessionUnderTest = authRestoreSession;`, restoreContext);
+const currentSession = { ...authSession, expiresAt:Math.floor(Date.now()/1000)+3600 };
+restoreCandidate = currentSession;
+restoreContext.AUTH_RESTORING = false;
+restoreContext.AUTH_RESTORE_PENDING = false;
+restoreContext.AUTH_GENERATION = 0;
+restoreContext.AUTH_CLIENT = { getUser:async token=>{
+  assert.equal(token, currentSession.accessToken);
+  return { id:currentSession.user.id, email:currentSession.user.email };
+}, refresh:async()=>{ throw new Error('Unexpected refresh'); } };
+await restoreContext.restoreAuthSessionUnderTest();
+assert.equal(restoreUnlocks.length, 1, 'A valid stored session should unlock after user verification');
+assert.equal(restoreContext.AUTH_SESSION.user.email, currentSession.user.email);
+assert.deepEqual(busyStates, [true, false]);
+const expiredSession = { ...currentSession, expiresAt:Math.floor(Date.now()/1000)-5 };
+restoreCandidate = expiredSession;
+restoreUnlocks.length = 0; busyStates.length = 0;
+let refreshRestoreCalls = 0;
+restoreContext.AUTH_GENERATION = 0;
+restoreContext.AUTH_CLIENT = {
+  refresh:async token=>{
+    refreshRestoreCalls++;
+    assert.equal(token, expiredSession.refreshToken);
+    return { access_token:'fresh-access', refresh_token:'fresh-refresh', expires_in:3600,
+      user:{ id:currentSession.user.id, email:currentSession.user.email } };
+  },
+  getUser:async token=>({ id:currentSession.user.id, email:currentSession.user.email })
+};
+await restoreContext.restoreAuthSessionUnderTest();
+assert.equal(refreshRestoreCalls, 1, 'An expired access token should be refreshed before verification');
+assert.equal(restoreUnlocks.length, 1);
+assert.equal(restoreContext.AUTH_SESSION.accessToken, 'fresh-access');
+restoreCandidate = currentSession;
+restoreUnlocks.length = 0; busyStates.length = 0;
+let releaseUserCheck;
+restoreContext.AUTH_GENERATION = 0;
+restoreContext.AUTH_SESSION = null;
+restoreContext.AUTH_CLIENT = { getUser:()=>new Promise(resolve=>{ releaseUserCheck = resolve; }), refresh:async()=>null };
+const staleRestore = restoreContext.restoreAuthSessionUnderTest();
+restoreContext.AUTH_GENERATION++;
+releaseUserCheck({ id:currentSession.user.id, email:currentSession.user.email });
+await staleRestore;
+assert.equal(restoreUnlocks.length, 0, 'A session restore invalidated by logout must not unlock the application');
+assert.equal(restoreContext.AUTH_SESSION, null);
 const now = Date.now();
 const validBar = { t: now - 60000, o: 10, h: 12, l: 9, c: 11 };
 const accepted = validationContext.validateBarsUnderTest([
@@ -203,5 +347,5 @@ assert.equal(telegramFinished, true);
 assert.equal(telegramAlert.telegramAttempted, true);
 assert.equal(telegramAlert.telegramSent, true);
 
-console.log('Security and reliability checks passed: synchronized pages, pinned workflow actions, script syntax/CSP hashes, restricted CSP, fetch timeout/privacy settings, strict risk-input validation, OHLC validation, scan-scoped request deduplication, graph-alert regression, and no legacy Telegram persistence or inline handlers.');
-console.log('Note: automated checks do not prove the absence of all vulnerabilities, replace a browser test, or validate the trading strategy.');
+console.log('Security and reliability checks passed: synchronized pages, pinned workflow actions, script syntax/CSP hashes, restricted CSP, fetch timeout/privacy settings, strict risk-input validation, OHLC validation, mocked Supabase Auth REST calls/session restoration and normalization, logout-refresh race protection, scoped candle-request deduplication, graph-alert regression, and no browser service-role key or legacy Telegram persistence.');
+console.log('Note: automated checks do not prove the absence of all vulnerabilities, replace a browser/authentication test, enforce server-side access control, or validate the trading strategy.');
