@@ -81,7 +81,7 @@ La page embarque Lightweight Charts `4.2.3`. Un `npm audit` ponctuel, exécuté 
 
 ### OPS-01 — Runtime des actions GitHub — corrigé
 
-Le déploiement Pages initial a réussi, mais ses annotations indiquaient que les actions épinglées ciblaient Node.js 20, désormais déprécié sur les runners et forcé vers Node.js 24. Les versions ont été mises à jour et restent épinglées par SHA immuable : `checkout` v7.0.1, `configure-pages` v6.0.0, `upload-pages-artifact` v5.0.0 et `deploy-pages` v5.0.1. Les trois actions JavaScript déclarent `node24` ; l’action composite d’upload utilise également `upload-artifact` v7.0.0 épinglée. Le nouveau déploiement devra confirmer la réussite après cette mise à jour.
+Le premier déploiement Pages a réussi, mais ses annotations indiquaient que les actions épinglées ciblaient Node.js 20, désormais déprécié sur les runners et forcé vers Node.js 24. Les versions ont été mises à jour et restent épinglées par SHA immuable : `checkout` v7.0.1, `configure-pages` v6.0.0, `upload-pages-artifact` v5.0.0 et `deploy-pages` v5.0.1. Les trois actions JavaScript déclarent `node24` ; l’action composite d’upload utilise également `upload-artifact` v7.0.0 épinglée. Le run Pages `49519949081` sur le commit `3f110da` a terminé avec succès (build et déploiement) sans avertissement de runtime Node.js.
 
 ### Correctif fonctionnel associé — alerte du graphique
 
@@ -91,6 +91,7 @@ Le déploiement Pages initial a réussi, mais ses annotations indiquaient que le
 
 - `node scripts/check-security.mjs` : **réussi**. Vérifie que les deux pages sont identiques, que les actions du workflow sont épinglées par SHA, compile les deux scripts, recalcule leurs hashes CSP, vérifie les restrictions, teste `fetchJSON()` avec des réponses simulées (succès, HTTP 503, type non JSON et délai d’expiration), filtre des bougies OHLC valides/invalides et couvre le correctif de `graphAlert()` avec des dépendances simulées (enregistrement et résultat Telegram attendu). Aucun appel réseau réel n’est fait par ce test.
 - `git diff --check` : **réussi**.
+- Workflow GitHub Pages `49519949081` : **build et déploiement réussis** sur le commit `3f110da`; aucune annotation de dépréciation Node.js dans ce run.
 - Recherche statique des sinks DOM, des gestionnaires HTML inline, des URL `javascript:`, des scripts distants, des usages de `eval`/`Function` et des écritures Telegram persistantes : aucun nouveau vecteur non traité identifié dans les fichiers audités.
 - Audit npm temporaire de `lightweight-charts@4.2.3` : **0 avis connus** au moment du contrôle.
 
