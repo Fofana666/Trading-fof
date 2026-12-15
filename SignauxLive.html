@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; manifest-src 'none'; media-src 'none'; script-src 'sha256-wfRLJgUng08jUkDc/HFMxtYdvIUmCk/Pd9I9PXLPSNc=' 'sha256-WOlycm5gUAHSnGTf7rRaJkg9gwabRZh1EvPznHeY6+Q='; style-src 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src https://www.okx.com https://api.kraken.com https://query1.finance.yahoo.com https://api.telegram.org; upgrade-insecure-requests">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; manifest-src 'none'; media-src 'none'; script-src 'sha256-wfRLJgUng08jUkDc/HFMxtYdvIUmCk/Pd9I9PXLPSNc=' 'sha256-CDOhuScwYd7biQLwZrxEdzdk0yqtz/ddzkmr0E5vMrA='; style-src 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src https://www.okx.com https://api.kraken.com https://query1.finance.yahoo.com https://api.telegram.org; upgrade-insecure-requests">
 <title>Signaux Trading — Live (graphique → signal)</title>
 <style>
   :root{ --bg:#0d1117; --panel:#161b22; --panel2:#1c232c; --line:#2b3440;
@@ -113,8 +113,8 @@
     <div class="note">Un clic analyse les <b>9 actifs en M15</b> (la seule unité de temps de la stratégie session asiatique) :<br>
       🕒 <b>M15</b> — session 00:00–08:00 GMT, prise de liquidité, order block, avalement (ou entrée agressive au milieu de l'OB), TP au-delà de l'extrême post-session — ou au milieu de session pour un trade tactique.</div>
     <div class="grid g2" style="margin-top:8px">
-      <div><label>Capital</label><input id="sBalance" type="number" value="1000" inputmode="decimal"></div>
-      <div><label>Risque %</label><input id="sRisk" type="number" value="1" step="0.1" inputmode="decimal"></div>
+      <div><label>Capital</label><input id="sBalance" type="number" step="any" value="1000" inputmode="decimal"></div>
+      <div><label>Risque %</label><input id="sRisk" type="number" step="any" value="1" inputmode="decimal"></div>
     </div>
     <div class="btn-row">
       <button class="btn-main" id="btnScan">🔍 Scanner les 9 marchés (M15) → alertes</button>
@@ -186,8 +186,8 @@
     </select></div>
   </div>
   <div class="grid g2" style="margin-top:8px">
-    <div><label>Capital</label><input id="balance" type="number" value="1000" inputmode="decimal"></div>
-    <div><label>Risque %</label><input id="risk" type="number" value="1" step="0.1" inputmode="decimal"></div>
+    <div><label>Capital</label><input id="balance" type="number" step="any" value="1000" inputmode="decimal"></div>
+    <div><label>Risque %</label><input id="risk" type="number" step="any" value="1" inputmode="decimal"></div>
   </div>
   <div style="margin-top:8px"><label>Heure de mon graphique (session 00:00–08:00)</label><select id="tz">
       <option value="0" selected>GMT+0 — Côte d'Ivoire / UTC (défaut)</option>
@@ -362,6 +362,17 @@ const escapeHtml = value => String(value == null ? '' : value).replace(/[&<>"']/
 const isRecord = value => !!value && typeof value === 'object' && !Array.isArray(value);
 const boundedText = (value, max=240) => typeof value === 'string' ? value.slice(0,max) : '';
 const finiteValue = value => { if(value == null || value === '') return null; const n = Number(value); return Number.isFinite(n) ? n : null; };
+function validateRiskParameters(balanceValue, riskValue){
+  const balance = Number(balanceValue), riskPct = Number(riskValue);
+  if(!Number.isFinite(balance) || balance <= 0 || balance > Number.MAX_SAFE_INTEGER)
+    throw new Error('Capital invalide : saisis un nombre fini supérieur à zéro.');
+  if(!Number.isFinite(riskPct) || riskPct <= 0 || riskPct > Number.MAX_SAFE_INTEGER)
+    throw new Error('Risque invalide : saisis un pourcentage fini supérieur à zéro.');
+  const riskAmount = balance * (riskPct / 100);
+  if(!Number.isFinite(riskAmount) || riskAmount <= 0 || riskAmount > Number.MAX_SAFE_INTEGER)
+    throw new Error('Montant de risque hors de la plage calculable.');
+  return { balance, riskPct };
+}
 function storageGet(key, fallback=null){ try{ const value=localStorage.getItem(key); return value == null ? fallback : value; }catch(e){ return fallback; } }
 function storageSet(key, value){ try{ localStorage.setItem(key, String(value)); return true; }catch(e){ return false; } }
 function storageRemove(key){ try{ localStorage.removeItem(key); }catch(e){} }
@@ -484,6 +495,14 @@ async function fetchBars(marketId, tf){
   else if(m.src === 'kraken') bars=await fetchKraken(m.id, tf);
   else bars=await fetchYahoo(m.id, tf);
   return validateBars(bars);
+}
+function createBarRequestCache(fetcher=fetchBars){
+  const requests = new Map();
+  return (marketId, tf)=>{
+    const key = JSON.stringify([marketId, tf]);
+    if(!requests.has(key)) requests.set(key, Promise.resolve().then(()=>fetcher(marketId, tf)));
+    return requests.get(key);
+  };
 }
 
 function tfLabel(tf){ return ({'1m':'M1','3m':'M3','5m':'M5','15m':'M15','1h':'H1','4h':'H4','1d':'D1'})[tf] || tf.toUpperCase(); }
@@ -1035,8 +1054,10 @@ function setStatus(message, state=''){
 async function runScan(){
   const market = $('#market').value;
   const tf = $('#tf').value;
-  const balance = parseFloat($('#balance').value) || 1000;
-  const riskPct = parseFloat($('#risk').value) || 1;
+  let params;
+  try{ params = validateRiskParameters($('#balance').value, $('#risk').value); }
+  catch(e){ setStatus((e && e.message) || String(e), 'error'); return; }
+  const { balance, riskPct } = params;
   const tzSel = parseInt(($('#tz') || {}).value || '0', 10) || 0;
   storageSet('signaux_live_tz', String(tzSel));
   if($('#sTz')) $('#sTz').value = String(tzSel);
@@ -1733,12 +1754,12 @@ function detectPattern(rows, dir, zone){
 }
 
 /* lecture multi-UT : M5 → M3 → M1 (la plus fine d'abord en priorité de figure) */
-async function patternFor(mkId, dir, zone, pre){
+async function patternFor(mkId, dir, zone, pre, loadBars=fetchBars){
   pre = pre || {};
   const out = { ok:false, kind:'—', detail:'', tf:'—', patterns:[] };
   const tryTf = async (tfKey, rowsMaybe)=>{
     let rows = rowsMaybe;
-    if(!rows){ try{ rows = toRows(await fetchBars(mkId, tfKey)); }catch(e){ return null; } }
+    if(!rows){ try{ rows = toRows(await loadBars(mkId, tfKey)); }catch(e){ return null; } }
     const d = detectPattern(rows, dir, zone);
     d.tf = tfLabel(tfKey);
     return d;
@@ -1758,12 +1779,12 @@ async function patternFor(mkId, dir, zone, pre){
    - toujours lue sur le M15 (contexte) ;
    - puis sur le M5, et si le M5 ne confirme pas, sur le M3 (plus fine) ;
    - ET sur le H1 : un AVALEMENT H1 est le signal prioritaire (avalementOnly). */
-async function confirmationsFor(mkId, dir, zone, pre){
+async function confirmationsFor(mkId, dir, zone, pre, loadBars=fetchBars){
   pre = pre || {};
   const out = { ok:false, kind:'—', detail:'', tf:'—', details:[] };
   const tryTf = async (tfKey, rowsMaybe, engulfOnly)=>{
     let rows = rowsMaybe;
-    if(!rows){ try{ rows = toRows(await fetchBars(mkId, tfKey)); }catch(e){ return null; } }
+    if(!rows){ try{ rows = toRows(await loadBars(mkId, tfKey)); }catch(e){ return null; } }
     const c = confirmBougie(rows, dir, zone, { engulfOnly: !!engulfOnly });
     c.tf = tfLabel(tfKey);
     return c;
@@ -1776,7 +1797,7 @@ async function confirmationsFor(mkId, dir, zone, pre){
   out.details = [c60, c15, c5, c3, c1].filter(Boolean).map(c=> ({ tf:c.tf, ok:c.ok, kind:c.kind, detail:c.detail,
                                                                   engulfOnly:(c===c60) }));
   // figures (M5 / M3 / M1) — les 12 schémas envoyés par l'utilisateur
-  out.pat = await patternFor(mkId, dir, zone, { m5: pre.m5, m3: pre.m3, m1: pre.m1 });
+  out.pat = await patternFor(mkId, dir, zone, { m5: pre.m5, m3: pre.m3, m1: pre.m1 }, loadBars);
   out.patterns = out.pat.patterns;
   // priorité : avalement H1 > confirmation M15 > M5 > M3 > M1, puis figure (M3 > M5 > M1)
   let pick = [c60, c15, c5, c3, c1].find(c=> c && c.ok) || null;
@@ -1959,15 +1980,15 @@ function contractFor(id){
 function shortName(mk){ return mk.name.split('—')[0].replace(/·.*$/,'').trim(); }
 
 /* --- analyse complète d'un marché en M15 --- */
-async function analyseMarket(mk, prof, balance, riskPct, preloadedRows){
-  if(prof.key === 'trend') return analyseTrendMarket(mk, balance, riskPct, preloadedRows);
+async function analyseMarket(mk, prof, balance, riskPct, preloadedRows, loadBars=fetchBars){
+  if(prof.key === 'trend') return analyseTrendMarket(mk, balance, riskPct, preloadedRows, loadBars);
 
   let rows;
   if(preloadedRows && preloadedRows[prof.baseTf]){
     rows = preloadedRows[prof.baseTf];
     if(rows.length < 40) throw new Error('pas assez de bougies ('+rows.length+')');
   } else {
-    const bars = await fetchBars(mk.id, prof.baseTf);
+    const bars = await loadBars(mk.id, prof.baseTf);
     if(bars.length < 40) throw new Error('pas assez de bougies ('+bars.length+')');
     rows = toRows(bars);
   }
@@ -1976,7 +1997,7 @@ async function analyseMarket(mk, prof, balance, riskPct, preloadedRows){
   const tfs = sc.tfs;
   for(const dtf of (prof.direct||[])){
     try{
-      const b2 = await fetchBars(mk.id, dtf);
+      const b2 = await loadBars(mk.id, dtf);
       const r2 = toRows(b2);
       const a2 = analyseTF(r2, dtf.toUpperCase());
       if(!a2.error){ a2.direct = true; tfs[dtf.toUpperCase()] = a2; }
@@ -2097,12 +2118,12 @@ function asiaSignal(a, bias, balance, riskPct, contract, atrVal){
 
 
 /* --- STRATÉGIE 2 : analyse d'un marché (H4 + H1 pour la tendance, M15 pour l'entrée) --- */
-async function analyseTrendMarket(mk, balance, riskPct, preloadedRows){
+async function analyseTrendMarket(mk, balance, riskPct, preloadedRows, loadBars=fetchBars){
   const decl = (MAP_TREND_DECL || (MAP_TREND_DECL = {}));
   const tfFetch = ['4h','1h','15m','5m'];
   const rowsByTf = {};
   for(const tf of tfFetch){
-    rowsByTf[tf] = (preloadedRows && preloadedRows[tf]) || toRows(await fetchBars(mk.id, tf));
+    rowsByTf[tf] = (preloadedRows && preloadedRows[tf]) || toRows(await loadBars(mk.id, tf));
   }
   const rowsH4 = rowsByTf['4h'], rowsH1 = rowsByTf['1h'], rowsM15 = rowsByTf['15m'], rowsM5 = rowsByTf['5m'];
   const contract = contractFor(mk.id);
@@ -2121,7 +2142,7 @@ async function analyseTrendMarket(mk, balance, riskPct, preloadedRows){
       sig.confAll = await confirmationsFor(mk.id, tr.dir, { lo: z[0], hi: z[1] }, {
         m15: rowsM15, h1: rowsH1, m5: rowsM5,
         m3: preloadedRows && preloadedRows['3m'], m1: preloadedRows && preloadedRows['1m']
-      });
+      }, loadBars);
       sig.conf = sig.confAll;
       // l'avalement H1 est prioritaire : il valide même si M15/M5/M3 ne confirment pas
       if(sig.confAll.ok){
@@ -2620,10 +2641,21 @@ function renderScan(results, stamp){
 let SCANNING = false;
 async function scanAll(){
   if(SCANNING) return;
+  let params;
+  try{ params = validateRiskParameters($('#sBalance').value, $('#sRisk').value); }
+  catch(e){
+    const status = $('#scanStatus');
+    if(status){
+      status.replaceChildren();
+      const error = document.createElement('div'); error.className = 'err';
+      error.textContent = (e && e.message) || String(e); status.appendChild(error);
+    }
+    return;
+  }
   SCANNING = true;
-  const balance = parseFloat($('#sBalance').value) || 1000;
-  const riskPct = parseFloat($('#sRisk').value) || 1;
+  const { balance, riskPct } = params;
   const btn = $('#btnScan'); btn.disabled = true; btn.innerHTML = '<span class="spin"></span> Scan en cours…';
+  const loadScanBars = createBarRequestCache(fetchBars);
   const tasks = [];
   Object.keys(SCAN_PROFILES).forEach(pk=> MARKETS.forEach(mk=> tasks.push({ mk, prof: SCAN_PROFILES[pk] })));
   const results = []; let done = 0;
@@ -2631,7 +2663,7 @@ async function scanAll(){
   const worker = async ()=>{
     while(q.length){
       const t = q.shift();
-      try{ results.push(await analyseMarket(t.mk, t.prof, balance, riskPct)); }
+      try{ results.push(await analyseMarket(t.mk, t.prof, balance, riskPct, null, loadScanBars)); }
       catch(e){ results.push({ mk: t.mk, prof: t.prof, error: (e && e.message) || String(e) }); }
       done++;
       $('#scanStatus').innerHTML = '<span class="spin"></span> ' + done + ' / ' + tasks.length + ' analyses…';
@@ -2704,8 +2736,8 @@ function tzLabelOf(v){ return v === 0 ? 'GMT+0 (UTC)' : 'GMT+' + v; }
 const GRAPH = { last:null, timer:null, busy:false };
 
 /* ----- préparation des données de dessin ----- */
-async function graphBuild(mkId, tf){
-  const bars = await fetchBars(mkId, tf);
+async function graphBuild(mkId, tf, loadBars=fetchBars){
+  const bars = await loadBars(mkId, tf);
   const rowsAll = toRows(bars);
   const rows = rowsAll.slice(-160);                        // 160 bougies lisibles
   const mk = MARKETS.find(m=> m.id === mkId);
@@ -2713,9 +2745,9 @@ async function graphBuild(mkId, tf){
 
   // --- H4 / H1 + M15 : on passe par exactement le même moteur que le scanner ---
   let rowsH4 = [], rowsH1 = [], rowsM15 = [];
-  try{ rowsH4 = toRows(await fetchBars(mkId, '4h')); }catch(e){}
-  try{ rowsH1 = toRows(await fetchBars(mkId, '1h')); }catch(e){}
-  try{ rowsM15 = toRows(await fetchBars(mkId, '15m')); }catch(e){}
+  try{ rowsH4 = toRows(await loadBars(mkId, '4h')); }catch(e){}
+  try{ rowsH1 = toRows(await loadBars(mkId, '1h')); }catch(e){}
+  try{ rowsM15 = toRows(await loadBars(mkId, '15m')); }catch(e){}
 
   let tr = null, sig = null;
   const preloadedRows = { '4h':rowsH4, '1h':rowsH1, '15m':rowsM15 };
@@ -2723,14 +2755,14 @@ async function graphBuild(mkId, tf){
   const scanResults = [];
   const asiaProfile = SCAN_PROFILES.m15;
   if(rowsM15.length >= 40){
-    try{ scanResults.push(await analyseMarket(mk, asiaProfile, 1000, 1, preloadedRows)); }
+    try{ scanResults.push(await analyseMarket(mk, asiaProfile, 1000, 1, preloadedRows, loadBars)); }
     catch(e){ scanResults.push({ mk, prof:asiaProfile, error:(e && e.message) || String(e) }); }
   } else scanResults.push({ mk, prof:asiaProfile, error:'pas assez de bougies ('+rowsM15.length+')' });
 
   const trendProfile = SCAN_PROFILES.trend;
   if(rowsH4.length > 30 && rowsH1.length > 30 && rowsM15.length > 30){
     try{
-      const trendResult = await analyseMarket(mk, trendProfile, 1000, 1, preloadedRows);
+      const trendResult = await analyseMarket(mk, trendProfile, 1000, 1, preloadedRows, loadBars);
       scanResults.push(trendResult);
       tr = trendResult.trend || null; sig = trendResult.sig || null;
     }catch(e){ scanResults.push({ mk, prof:trendProfile, error:(e && e.message) || String(e) }); }
@@ -3363,11 +3395,12 @@ async function graphLoad(){
   if(GRAPH.busy) return;
   GRAPH.busy = true;
   const mk = $('#gMarket').value, tf = $('#gTf').value;
+  const loadGraphBars = createBarRequestCache(fetchBars);
   $('#gGo').disabled = true; $('#gGo').textContent = '…';
   $('#gStamp').textContent = 'chargement…';
   if($('#gSummary')) $('#gSummary').textContent = 'Calcul des signaux actuels du scanner…';
   try{
-    const D = await graphBuild(mk, tf);
+    const D = await graphBuild(mk, tf, loadGraphBars);
     GRAPH.last = D;
     try{ tvResize(); graphDraw(D); }catch(e1){ console.error('draw', e1); }
     try{ graphRead(D); }catch(e2){ console.error('read', e2); }
@@ -3382,7 +3415,7 @@ async function graphLoad(){
           try{
             pat = await confirmationsFor(mk, D.dir,
                     { lo: Math.min(D.sig.zone[0], D.sig.zone[1]), hi: Math.max(D.sig.zone[0], D.sig.zone[1]) },
-                    { m15: D.rowsM15, h1: D.rowsH1 });
+                    { m15: D.rowsM15, h1: D.rowsH1 }, loadGraphBars);
           }catch(e){ pat = null; }
         }
         confRes = pat;

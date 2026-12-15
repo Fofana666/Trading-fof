@@ -73,7 +73,7 @@ Une CSP hashée est maintenant déclarée dans `index.html` et la même politiqu
 
 Tous les appels `fetch` applicatifs passent par `fetchJSON()` : délai de 12 secondes avec `AbortController`, contrôle de `response.ok`, contrôle du type JSON lorsqu’il est fourni, `credentials: 'omit'`, `cache: 'no-store'`, `referrerPolicy: 'no-referrer'` et `redirect: 'error'`. Les bougies sont bornées/triées et doivent respecter les règles OHLC, avoir un prix positif, un timestamp millisecondes plausible et une amplitude maximale.
 
-Il n’y a volontairement **pas de reprise automatique** : les fournisseurs peuvent limiter les requêtes et l’application utilise déjà un scan périodique configurable. Aucun backoff, cache serveur ou limite de débit n’est possible dans le modèle statique ; les erreurs et `429` restent à gérer côté interface/utilisateur.
+Il n’y a volontairement **pas de reprise automatique** : les fournisseurs peuvent limiter les requêtes et l’application utilise déjà un scan périodique configurable. Chaque cycle de scan ou de chargement du graphique partage désormais les requêtes de bougies identiques par marché/unité de temps, y compris un échec, ce qui évite les appels redondants entre profils et confirmations sans conserver de données entre les cycles. Aucun backoff, cache serveur ou limite de débit n’est possible dans le modèle statique ; les erreurs et `429` restent à gérer côté interface/utilisateur. Les champs de capital/risque rejettent les valeurs non finies, non positives ou hors plage numérique au lieu d’appliquer un défaut silencieux.
 
 ### OBS-02 — Bibliothèque intégrée ancienne — information, aucun avis npm trouvé
 
@@ -89,7 +89,7 @@ Le premier déploiement Pages a réussi, mais ses annotations indiquaient que le
 
 ## Vérifications effectuées
 
-- `node scripts/check-security.mjs` : **réussi**. Vérifie que les deux pages sont identiques, que les actions du workflow sont épinglées par SHA, compile les deux scripts, recalcule leurs hashes CSP, vérifie les restrictions, teste `fetchJSON()` avec des réponses simulées (succès, HTTP 503, type non JSON et délai d’expiration), filtre des bougies OHLC valides/invalides et couvre le correctif de `graphAlert()` avec des dépendances simulées (enregistrement et résultat Telegram attendu). Aucun appel réseau réel n’est fait par ce test.
+- `node scripts/check-security.mjs` : **réussi**. Vérifie que les deux pages sont identiques, que les actions du workflow sont épinglées par SHA, compile les deux scripts, recalcule leurs hashes CSP, vérifie les restrictions, teste `fetchJSON()` avec des réponses simulées (succès, HTTP 503, type non JSON et délai d’expiration), valide les paramètres de capital/risque, filtre des bougies OHLC valides/invalides, teste la déduplication des requêtes de bougies au sein d’un scan et couvre le correctif de `graphAlert()` avec des dépendances simulées (enregistrement et résultat Telegram attendu). Aucun appel réseau réel n’est fait par ce test.
 - `git diff --check` : **réussi**.
 - Workflow GitHub Pages `49519949081` : **build et déploiement réussis** sur le commit `3f110da`; aucune annotation de dépréciation Node.js dans ce run.
 - Recherche statique des sinks DOM, des gestionnaires HTML inline, des URL `javascript:`, des scripts distants, des usages de `eval`/`Function` et des écritures Telegram persistantes : aucun nouveau vecteur non traité identifié dans les fichiers audités.
