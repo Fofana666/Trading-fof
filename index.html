@@ -3,6 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; manifest-src 'none'; media-src 'none'; script-src 'sha256-wfRLJgUng08jUkDc/HFMxtYdvIUmCk/Pd9I9PXLPSNc=' 'sha256-WOlycm5gUAHSnGTf7rRaJkg9gwabRZh1EvPznHeY6+Q='; style-src 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src https://www.okx.com https://api.kraken.com https://query1.finance.yahoo.com https://api.telegram.org; upgrade-insecure-requests">
 <title>Signaux Trading — Live (graphique → signal)</title>
 <style>
   :root{ --bg:#0d1117; --panel:#161b22; --panel2:#1c232c; --line:#2b3440;
@@ -141,12 +143,13 @@
     </div>
     <details id="tgBox">
       <summary>⚙️ Configurer Telegram (optionnel)</summary>
-      <div class="note" style="margin:8px 0">Crée un bot avec @BotFather → il te donne un <b>token</b>. Écris-lui un message, puis récupère ton <b>chat id</b> sur api.telegram.org/bot&lt;token&gt;/getUpdates. Colle les deux ici : l'appli t'enverra chaque alerte sur Telegram.</div>
-      <label>Token du bot</label><input id="tgToken" placeholder="123456:ABC-DEF..." autocomplete="off">
+      <div class="note" style="margin:8px 0">Crée un bot avec @BotFather, puis récupère le chat id dans Telegram. Le token reste uniquement en mémoire jusqu'à la fermeture ou au rechargement de cette page ; il n'est pas conservé dans le navigateur.</div>
+      <div class="warn">Cette application est un site statique : le navigateur doit utiliser le token Telegram directement, il reste donc visible dans les outils réseau et au code de la page. Utilise un bot dédié et révoque son token via @BotFather si tu as un doute. Pour protéger le secret contre l'accès client, il faut un relais serveur privé.</div>
+      <label>Token du bot</label><input id="tgToken" type="password" placeholder="123456:ABC-DEF..." autocomplete="new-password" autocapitalize="off" spellcheck="false">
       <div style="height:6px"></div>
-      <label>Chat id</label><input id="tgChat" placeholder="123456789" autocomplete="off">
+      <label>Chat id</label><input id="tgChat" type="text" placeholder="123456789" autocomplete="off" inputmode="text" spellcheck="false">
       <div class="btn-row">
-        <button class="btn-ghost" id="btnTgSave">Enregistrer</button>
+        <button class="btn-ghost" id="btnTgSave">Utiliser cette session</button>
         <button class="btn-ghost" id="btnTgTest">Envoyer un test</button>
       </div>
     </details>
@@ -355,12 +358,37 @@
 const $ = s => document.querySelector(s);
 const $$ = s => Array.from(document.querySelectorAll(s));
 const FMT = (v,d) => (v==null||!isFinite(v))?'—':Number(v).toFixed(d==null?2:d);
+const escapeHtml = value => String(value == null ? '' : value).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+const isRecord = value => !!value && typeof value === 'object' && !Array.isArray(value);
+const boundedText = (value, max=240) => typeof value === 'string' ? value.slice(0,max) : '';
+const finiteValue = value => { if(value == null || value === '') return null; const n = Number(value); return Number.isFinite(n) ? n : null; };
+function storageGet(key, fallback=null){ try{ const value=localStorage.getItem(key); return value == null ? fallback : value; }catch(e){ return fallback; } }
+function storageSet(key, value){ try{ localStorage.setItem(key, String(value)); return true; }catch(e){ return false; } }
+function storageRemove(key){ try{ localStorage.removeItem(key); }catch(e){} }
+function storageJSON(key, fallback){ try{ const raw=storageGet(key,null); return raw == null ? fallback : JSON.parse(raw); }catch(e){ return fallback; } }
+storageRemove('signaux_live_tg'); // migre les anciennes versions qui conservaient le token en localStorage.
 const TF_MIN = {M1:1,M3:3,M5:5,M15:15,M30:30,H1:60,H4:240,D1:1440,W1:7200};
 
 /* =====================================================================
    SOURCES DE DONNÉES (bougies OHLC en direct)
    ===================================================================== */
 const OKX_BAR = { '1m':'1m', '3m':'3m', '5m':'5m', '15m':'15m', '1h':'1H', '4h':'4H', '1d':'1D' };
+const API_TIMEOUT_MS = 12000;
+async function fetchJSON(url, init={}, source='API'){
+  const controller = new AbortController();
+  const timer = setTimeout(()=>controller.abort(), API_TIMEOUT_MS);
+  try{
+    const response = await fetch(url, { ...init, signal:controller.signal, cache:'no-store',
+      credentials:'omit', referrerPolicy:'no-referrer', redirect:'error' });
+    if(!response.ok) throw new Error(source + ': HTTP ' + response.status);
+    const type = response.headers && response.headers.get('content-type');
+    if(type && !/\bjson\b/i.test(type)) throw new Error(source + ': réponse non JSON');
+    return await response.json();
+  }catch(e){
+    if(e && e.name === 'AbortError') throw new Error(source + ': délai de réponse dépassé');
+    throw e;
+  }finally{ clearTimeout(timer); }
+}
 const MARKETS = [
   { id:'PAXG-USDT', name:'Or (PAXG/USDT) — proxy XAUUSD · OKX',  src:'okx',    dec:2 },
   { id:'XAUUSD',    name:'Or (PAXG/USD) — Kraken',               src:'kraken', dec:2 },
@@ -381,16 +409,15 @@ const SITES = [
 
 function fillMarkets(){
   const sel = $('#market');
-  sel.innerHTML = MARKETS.map(m=> '<option value="'+m.id+'">'+m.name+'</option>').join('');
-  $('#links').innerHTML = 'Ouvrir un graphique : ' + SITES.map(s=> '<a href="'+s.url+'" target="_blank" rel="noopener">'+s.name+'</a>').join('');
+  sel.innerHTML = MARKETS.map(m=> '<option value="'+escapeHtml(m.id)+'">'+escapeHtml(m.name)+'</option>').join('');
+  $('#links').innerHTML = 'Ouvrir un graphique : ' + SITES.map(s=> '<a href="'+escapeHtml(s.url)+'" target="_blank" rel="noopener noreferrer">'+escapeHtml(s.name)+'</a>').join('');
 }
 
 async function fetchOKX(instId, tf){
   const bar = OKX_BAR[tf] || '1H';
   const url = 'https://www.okx.com/api/v5/market/candles?instId='+encodeURIComponent(instId)+'&bar='+bar+'&limit=300';
-  const r = await fetch(url);
-  const j = await r.json();
-  if(!j || j.code !== '0' || !j.data || !j.data.length) throw new Error('OKX : pas de données pour '+instId);
+  const j = await fetchJSON(url, {}, 'OKX');
+  if(!j || j.code !== '0' || !Array.isArray(j.data) || !j.data.length) throw new Error('OKX : pas de données pour '+instId);
   return j.data.map(k=>({ t: +k[0], o:+k[1], h:+k[2], l:+k[3], c:+k[4] })).sort((a,b)=> a.t-b.t);
 }
 
@@ -399,11 +426,12 @@ async function fetchKraken(pair, tf){
   const iv = map[tf] || 60;
   const p = (pair === 'XAUUSD') ? 'PAXGUSD' : pair;
   const url = 'https://api.kraken.com/0/public/OHLC?pair='+p+'&interval='+iv;
-  const r = await fetch(url);
-  const j = await r.json();
-  if(!j || j.error && j.error.length) throw new Error('Kraken : '+(j.error||[]).join(','));
+  const j = await fetchJSON(url, {}, 'Kraken');
+  const errors = Array.isArray(j && j.error) ? j.error.slice(0,5).map(x=>boundedText(x,120)) : [];
+  if(!isRecord(j) || errors.length) throw new Error('Kraken : '+(errors.join(',') || 'réponse invalide'));
+  if(!isRecord(j.result)) throw new Error('Kraken : réponse invalide');
   const key = Object.keys(j.result).find(k=> k !== 'last');
-  const arr = j.result[key] || [];
+  const arr = Array.isArray(j.result[key]) ? j.result[key] : [];
   if(!arr.length) throw new Error('Kraken : pas de données pour '+p);
   let bars = arr.map(k=>({ t: k[0]*1000, o:+k[1], h:+k[2], l:+k[3], c:+k[4] })).sort((a,b)=> a.t-b.t);
   if(tf === '3m') bars = bars.slice(-(Math.floor(bars.length/3)*3)).reduce((acc, b, i)=>{
@@ -419,9 +447,8 @@ async function fetchYahoo(sym, tf){
   const [iv, rng] = map[tf] || ['60m','3mo'];
   const url = 'https://query1.finance.yahoo.com/v8/finance/chart/'+encodeURIComponent(sym)+
               '?interval='+iv+'&range='+rng+'&includePrePost=false';
-  const r = await fetch(url, { headers: {} });
-  const j = await r.json();
-  const res = j && j.chart && j.chart.result && j.chart.result[0];
+  const j = await fetchJSON(url, { headers: {} }, 'Yahoo Finance');
+  const res = j && j.chart && Array.isArray(j.chart.result) && j.chart.result[0];
   if(!res || !res.timestamp) throw new Error('Yahoo : pas de données pour '+sym);
   const q = res.indicators.quote[0];
   const out = [];
@@ -433,12 +460,30 @@ async function fetchYahoo(sym, tf){
   return out;
 }
 
+function validateBars(bars){
+  if(!Array.isArray(bars)) throw new Error('Réponse de marché invalide.');
+  const unique = new Map();
+  const oldestAllowed = Date.UTC(2000,0,1), latestAllowed = Date.now() + 24*3600000;
+  bars.slice(-2000).forEach(b=>{
+    if(!isRecord(b)) return;
+    const t=finiteValue(b.t), o=finiteValue(b.o), h=finiteValue(b.h), l=finiteValue(b.l), c=finiteValue(b.c);
+    if(t===null || !Number.isSafeInteger(t) || t<oldestAllowed || t>latestAllowed ||
+       o===null || h===null || l===null || c===null || Math.min(o,h,l,c)<=0 || Math.max(o,h,l,c)>1e12 ||
+       h<l || h<Math.max(o,c) || l>Math.min(o,c)) return;
+    unique.set(t,{t,o,h,l,c});
+  });
+  const clean=Array.from(unique.values()).sort((a,b)=>a.t-b.t);
+  if(!clean.length) throw new Error('Aucune bougie valide reçue.');
+  return clean;
+}
 async function fetchBars(marketId, tf){
   const m = MARKETS.find(x=> x.id === marketId);
   if(!m) throw new Error('Actif inconnu');
-  if(m.src === 'okx') return fetchOKX(m.id, tf);
-  if(m.src === 'kraken') return fetchKraken(m.id, tf);
-  return fetchYahoo(m.id, tf);
+  let bars;
+  if(m.src === 'okx') bars=await fetchOKX(m.id, tf);
+  else if(m.src === 'kraken') bars=await fetchKraken(m.id, tf);
+  else bars=await fetchYahoo(m.id, tf);
+  return validateBars(bars);
 }
 
 function tfLabel(tf){ return ({'1m':'M1','3m':'M3','5m':'M5','15m':'M15','1h':'H1','4h':'H4','1d':'D1'})[tf] || tf.toUpperCase(); }
@@ -798,7 +843,7 @@ function parseChartDT(t){
 }
 /* Fuseau de la session : 0 = GMT+0 (Côte d'Ivoire, UTC, heure des bougies OKX/Kraken).
    Si un jour tu lis un graphique MT5 à l'heure du serveur du broker, mets 1, 2 ou 3. */
-function asiaTz(){ const v = parseInt(localStorage.getItem('signaux_live_tz') || '0', 10); return isFinite(v) ? v : 0; }
+function asiaTz(){ const v = parseInt(storageGet('signaux_live_tz', '0'), 10); return isFinite(v) ? Math.max(-12,Math.min(14,v)) : 0; }
 function isEngulf(p, c, dir){
   const body1 = Math.abs(p.c - p.o), body2 = Math.abs(c.c - c.o);
   if(dir === 'down') return (p.c > p.o) && (c.c < c.o) && (c.o >= p.c) && (c.c <= p.o) && body2 >= body1*0.9;
@@ -974,7 +1019,18 @@ function analyseAsia(rows, htfBias, tzOffset, balance, riskPct, contract, atrVal
    ===================================================================== */
 fillMarkets();
 
-function setStatus(html){ $('#status').innerHTML = html; }
+function setStatus(message, state=''){
+  const el=$('#status'); if(!el) return;
+  el.replaceChildren();
+  if(state === 'loading'){
+    const spin=document.createElement('span'); spin.className='spin'; el.append(spin, document.createTextNode(' '));
+  }
+  if(message){
+    const node=document.createElement(state === 'error' ? 'div' : 'span');
+    if(state === 'error'){ node.className='err'; node.style.whiteSpace='pre-line'; }
+    node.textContent=String(message); el.appendChild(node);
+  }
+}
 
 async function runScan(){
   const market = $('#market').value;
@@ -982,11 +1038,11 @@ async function runScan(){
   const balance = parseFloat($('#balance').value) || 1000;
   const riskPct = parseFloat($('#risk').value) || 1;
   const tzSel = parseInt(($('#tz') || {}).value || '0', 10) || 0;
-  localStorage.setItem('signaux_live_tz', String(tzSel));
+  storageSet('signaux_live_tz', String(tzSel));
   if($('#sTz')) $('#sTz').value = String(tzSel);
   $('#btnGo').disabled = true; $('#btnGo').innerHTML = 'Analyse en cours…';
   $('#out').classList.add('hidden');
-  setStatus('<span class="spin"></span> Téléchargement des bougies…');
+  setStatus('Téléchargement des bougies…','loading');
   try{
     const bars = await fetchBars(market, tf);
     if(bars.length < 40) throw new Error('Pas assez de bougies reçues ('+bars.length+').');
@@ -1033,8 +1089,8 @@ async function runScan(){
     setStatus('');
   }catch(err){
     console.error(err);
-    setStatus('<div class="err">Impossible de récupérer / analyser le graphique : '+ (err && err.message || err) +
-              '<br><span class="note">Vérifie la connexion internet, ou essaie un autre actif (l\'or PAXG, BTC… marchent depuis la plupart des régions).</span></div>');
+    setStatus('Impossible de récupérer / analyser le graphique : '+((err && err.message) || String(err)) +
+              '\nVérifie la connexion internet, ou essaie un autre actif (l\'or PAXG, BTC… marchent depuis la plupart des régions).','error');
   }finally{
     $('#btnGo').disabled = false; $('#btnGo').innerHTML = 'Analyser le graphique → signal';
   }
@@ -1046,7 +1102,7 @@ function renderLive(L){
   const j = L, v = j.verdict;
   DEC = j.dec;
   $('#out').classList.remove('hidden');
-  $('#vBias').outerHTML = '<span class="badge '+(v.bias==='down'?'b-red':'b-green')+'" id="vBias">BIAIS '+v.bias_label+'</span>';
+  $('#vBias').outerHTML = '<span class="badge '+(v.bias==='down'?'b-red':'b-green')+'" id="vBias">BIAIS '+escapeHtml(v.bias_label)+'</span>';
   $('#vVerdict').textContent = v.verdict;
   $('#vVerdict').className = 'badge ' + (v.confidence>=75?'b-green':v.confidence>=55?'b-gold':'b-red');
   $('#vConf').textContent = Math.round(v.confidence) + '%';
@@ -1054,8 +1110,8 @@ function renderLive(L){
   $('#vBar').style.width = v.confidence + '%';
   $('#vMeta').textContent = 'Actif : ' + (MARKETS.find(m=> m.id===j.market)||{}).name + ' · TF base : ' + j.baseTf +
     ' · ' + (j.bars.length) + ' bougies · dernier prix ' + FMT(j.bars[j.bars.length-1].c, DEC);
-  $('#vWarn').innerHTML = (v.warnings||[]).map(w=> '<div class="warn">'+w+'</div>').join('') +
-    (j.scan.skipped.length ? '<div class="warn">TF non couverts : ' + j.scan.skipped.map(s=> s.tf+' ('+s.reason+')').join(' · ') + '</div>' : '');
+  $('#vWarn').innerHTML = (Array.isArray(v.warnings)?v.warnings:[]).slice(0,20).map(w=> '<div class="warn">'+escapeHtml(w)+'</div>').join('') +
+    (j.scan && Array.isArray(j.scan.skipped) && j.scan.skipped.length ? '<div class="warn">TF non couverts : ' + j.scan.skipped.slice(0,20).map(s=> escapeHtml(s.tf)+' ('+escapeHtml(s.reason)+')').join(' · ') + '</div>' : '');
 
   const tl = $('#tfList'); tl.innerHTML = '';
   v.detail.forEach(d=>{
@@ -1063,26 +1119,26 @@ function renderLive(L){
     const div = document.createElement('div');
     div.className = 'tfcard';
     div.innerHTML = '<div class="row">' +
-      '<span class="tfl">'+d.tf+'</span>' +
-      (e.origin === 'scan' ? '<span class="badge b-violet">reconstruit (÷'+(a.resample_factor||'')+')</span>' : '<span class="badge b-blue">direct</span>') +
-      '<span class="badge '+(d.dir==='up'?'b-green':'b-red')+'">'+(d.dir==='up'?'HAUSSIER':'BAISSIER')+'</span>' +
-      '<span class="badge '+(d.strength>=70?'b-green':d.strength>=55?'b-gold':'b-red')+'">Force '+d.strength+'/100</span>' +
-      '<span class="spacer note">'+a.n_bars+' bougies</span></div>' +
+      '<span class="tfl">'+escapeHtml(d.tf)+'</span>' +
+      (e.origin === 'scan' ? '<span class="badge b-violet">reconstruit (÷'+escapeHtml(a.resample_factor||'')+')</span>' : '<span class="badge b-blue">direct</span>') +
+      '<span class="badge '+(d.dir==='up'?'b-green':'b-red')+'">'+escapeHtml(d.dir==='up'?'HAUSSIER':'BAISSIER')+'</span>' +
+      '<span class="badge '+(d.strength>=70?'b-green':d.strength>=55?'b-gold':'b-red')+'">Force '+escapeHtml(d.strength)+'/100</span>' +
+      '<span class="spacer note">'+escapeHtml(a.n_bars)+' bougies</span></div>' +
       '<div class="mini"><span>Swing <b>'+FMT(a.high,DEC)+' → '+FMT(a.low,DEC)+'</b></span>' +
       '<span>Prix <b>'+FMT(a.price,DEC)+'</b></span>' +
-      '<span>Retracement <b>'+Math.round(a.retr*100)+'%</b></span>' +
-      '<span>Structure <b>'+(a.struct==='up'?'haussière':a.struct==='down'?'baissière':'neutre')+'</b></span>' +
-      '<span>EMA <b>'+(a.ema_trend==='up'?'haussière':a.ema_trend==='down'?'baissière':'neutre')+'</b></span></div>';
+      '<span>Retracement <b>'+escapeHtml(Math.round(a.retr*100))+'%</b></span>' +
+      '<span>Structure <b>'+escapeHtml(a.struct==='up'?'haussière':a.struct==='down'?'baissière':'neutre')+'</b></span>' +
+      '<span>EMA <b>'+escapeHtml(a.ema_trend==='up'?'haussière':a.ema_trend==='down'?'baissière':'neutre')+'</b></span></div>';
     const ch = document.createElement('div'); ch.style.marginTop = '7px';
-    (a.checks||[]).forEach(c=> ch.insertAdjacentHTML('beforeend',
-      '<div class="chk '+(c.ok?'ok':'no')+'"><span class="ic">'+(c.ok?'✓':'✕')+'</span><span>'+c.label+'</span><span class="pts">'+(c.ok?'+'+c.pts:'')+'</span></div>'));
+    (Array.isArray(a.checks)?a.checks:[]).slice(0,20).forEach(c=> ch.insertAdjacentHTML('beforeend',
+      '<div class="chk '+(c.ok?'ok':'no')+'"><span class="ic">'+(c.ok?'✓':'✕')+'</span><span>'+escapeHtml(c.label)+'</span><span class="pts">'+(c.ok?'+'+escapeHtml(c.pts):'')+'</span></div>'));
     div.appendChild(ch);
     tl.appendChild(div);
   });
 
   const s = j.tfNotice ? null : (j.sig || asiaSignal(j.asia, v.bias, j.params ? j.params.balance : 1000, j.params ? j.params.risk : 1, j.contract, j.tfs[j.execTf] ? j.tfs[j.execTf].atr : 0));
   const _tn = document.getElementById('tfNotice');
-  if(_tn) _tn.innerHTML = j.tfNotice ? '<div class="warn">' + j.tfNotice + '</div>' : '';
+  if(_tn) _tn.innerHTML = j.tfNotice ? '<div class="warn">' + escapeHtml(j.tfNotice) + '</div>' : '';
   if(!s){ $('#signalCard').classList.add('hidden'); }
   else{
     $('#signalCard').classList.remove('hidden');
@@ -1097,8 +1153,8 @@ function renderLive(L){
     $('#sStatus').className = 'badge ' + (s.status_ok ? 'b-green' : (s.kindLabel === 'ENTRÉE AGRESSIVE POSSIBLE' ? 'b-gold' : 'b-grey'));
     // checklist de la stratégie (4 conditions)
     const rj = document.getElementById('sRej');
-    if(rj) rj.innerHTML = (s.conds||[]).map(c=> '<div class="chk '+(c.ok?'ok':'no')+'"><span class="ic">'+(c.ok?'✓':'✕')+'</span><span>'+c.label+'</span></div>').join('') +
-      '<div class="note" style="margin-top:6px">'+ (s.label || '') +'</div>';
+    if(rj) rj.innerHTML = (Array.isArray(s.conds)?s.conds:[]).slice(0,20).map(c=> '<div class="chk '+(c.ok?'ok':'no')+'"><span class="ic">'+(c.ok?'✓':'✕')+'</span><span>'+escapeHtml(c.label)+'</span></div>').join('') +
+      '<div class="note" style="margin-top:6px">'+escapeHtml(s.label || '')+'</div>';
     const g = (v, d)=> (v == null || !isFinite(v)) ? '—' : FMT(v, d);
     $('#kEntry').textContent = s.zone ? g(s.zone[0],DEC) + ' – ' + g(s.zone[1],DEC) : '—';
     $('#kEntry2').textContent = g(s.entry, DEC);
@@ -1117,7 +1173,7 @@ function renderLive(L){
           '<span class="badge ' + (p.dir==='sell'?'b-red':'b-green') + '">' + (p.dir==='sell'?'VENTE':'ACHAT') + (p.counter?' TACTIQUE':' CONTINUATION') + '</span>' +
           '<span style="font-family:ui-monospace,Menlo,monospace;font-size:11.5px">OB ' + FMT(p.zone[0],DEC) + '–' + FMT(p.zone[1],DEC) +
           ' · entrée <b>' + FMT(p.entry,DEC) + '</b> · SL ' + FMT(p.sl,DEC) + ' · TP ' + FMT(p.tp,DEC) + ' · R:R 1:' + (p.rr||0).toFixed(2) +
-          '<br><span class="note">OB : ' + p.ob_origin + (p.ob_ok ? '' : ' (NON VALIDÉ)') + '</span></span>' +
+          '<br><span class="note">OB : ' + escapeHtml(p.ob_origin) + (p.ob_ok ? '' : ' (NON VALIDÉ)') + '</span></span>' +
         '</div>').join('') +
         '</div>';
     }
@@ -1129,7 +1185,7 @@ function renderLive(L){
       '</div>';
     // on vérifie que le signal est bien cohérent avec le biais HTF
     if(!(s.dir === (v.bias === 'up' ? 'buy' : 'sell'))){
-      altBox.insertAdjacentHTML('beforeend', '<div class="warn" style="margin-top:6px">Signal contre le biais du timeframe supérieur (' + v.bias_label + ') → trade tactique, taille réduite conseillée.</div>');
+      altBox.insertAdjacentHTML('beforeend', '<div class="warn" style="margin-top:6px">Signal contre le biais du timeframe supérieur (' + escapeHtml(v.bias_label) + ') → trade tactique, taille réduite conseillée.</div>');
     }
     drawAsiaChart(j, s, DEC);
     $('#chartNote').textContent = 'Graphique réel : ' + j.bars.length + ' bougies · session 00:00–08:00, order blocks (rouge = vendeur, vert = acheteur), entrée, SL et sortie.';
@@ -1143,7 +1199,7 @@ function renderAsiaLive(a){
   const st = $('#asiaStats'), sc = $('#asiaScenario');
   st.innerHTML = ''; sc.innerHTML = '';
   if(!a || a.error){ $('#asiaDate').textContent = '—';
-    st.innerHTML = '<div class="err" style="grid-column:1/-1">'+ ((a && a.error) || 'Session asiatique indisponible.') +'</div>'; return; }
+    st.innerHTML = '<div class="err" style="grid-column:1/-1">'+escapeHtml((a && a.error) || 'Session asiatique indisponible.')+'</div>'; return; }
   const S = a.session;
   $('#asiaDate').textContent = 'session du ' + S.date + ' · ' + tzLabelOf(a.tz_offset || 0) + ' · ' + S.n_bars + ' bougies';
   const stat = (l,v,c)=> '<div><div class="lbl">'+l+'</div><div class="val"'+(c?' style="color:'+c+'"':'')+'>'+v+'</div></div>';
@@ -1157,7 +1213,7 @@ function renderAsiaLive(a){
   const counter = s.kind === 'counter';
   sc.innerHTML = '<div style="margin-top:10px;padding-top:9px;border-top:1px solid var(--line)">' +
     '<div class="row" style="margin-bottom:7px"><span class="badge '+(s.dir==='sell'?'b-red':'b-green')+'">'+(s.dir==='sell'?'VENTE':'ACHAT')+' '+(counter?'TACTIQUE':'DE CONTINUATION')+'</span>' +
-    '<span class="spacer note">'+s.label+'</span></div>' +
+    '<span class="spacer note">'+escapeHtml(s.label)+'</span></div>' +
     '<div class="grid g3">' +
     '<div><div class="lbl">Entrée</div><div class="val">'+FMT(s.entry,DEC)+'</div></div>' +
     '<div><div class="lbl">Stop loss</div><div class="val" style="color:var(--red)">'+FMT(s.sl,DEC)+'</div></div>' +
@@ -1303,8 +1359,26 @@ $('#btnDl').addEventListener('click', ()=>{
 
 /* ---------- historique (localStorage) ---------- */
 const HIST_KEY = 'signaux_live_v1';
-function loadHist(){ try{ return JSON.parse(localStorage.getItem(HIST_KEY) || '[]'); }catch(e){ return []; } }
-function saveHist(h){ try{ localStorage.setItem(HIST_KEY, JSON.stringify(h)); }catch(e){} }
+function loadHist(){
+  const stored = storageJSON(HIST_KEY, []);
+  if(!Array.isArray(stored)) return [];
+  const validMarkets = new Set(MARKETS.map(m=>m.id));
+  const validTfs = new Set(['M1','M3','M5','M15','H1','H4','D1']);
+  const validResults = new Set(['open','TP1','TP2','TP3','SL','BE']);
+  return stored.filter(isRecord).slice(-500).map(h=>({
+    id:boundedText(h.id,80) || String(Date.now()),
+    created_at:boundedText(h.created_at,40),
+    market:validMarkets.has(h.market) ? h.market : 'UNKNOWN',
+    tf:validTfs.has(h.tf) ? h.tf : 'M15',
+    dir:h.dir === 'sell' ? 'sell' : 'buy',
+    entry:finiteValue(h.entry), sl:finiteValue(h.sl), tp1:finiteValue(h.tp1),
+    tp2:finiteValue(h.tp2), tp3:finiteValue(h.tp3), price:finiteValue(h.price),
+    confidence:Math.max(0,Math.min(100,finiteValue(h.confidence) || 0)),
+    kind:boundedText(h.kind,24), style:boundedText(h.style,24),
+    result:validResults.has(h.result) ? h.result : 'open'
+  }));
+}
+function saveHist(h){ if(Array.isArray(h)) storageSet(HIST_KEY, JSON.stringify(h.slice(-500))); }
 let LAST_SIG = null;
 function saveSignalLive(x){
   const s = x.sig; if(!s || !s.entry) return;
@@ -1333,11 +1407,11 @@ function renderHistory(){
     const d = new Date(h.created_at);
     const row = document.createElement('div');
     row.className = 'histrow';
-    row.innerHTML = '<div style="min-width:130px"><b>'+d.toLocaleDateString('fr-FR',{day:'2-digit',month:'2-digit'})+' '+d.toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'})+'</b><br><span class="note">'+h.market+' · '+h.tf+(h.kind?' · '+h.kind:'')+'</span></div>' +
+    row.innerHTML = '<div style="min-width:130px"><b>'+d.toLocaleDateString('fr-FR',{day:'2-digit',month:'2-digit'})+' '+d.toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'})+'</b><br><span class="note">'+escapeHtml(h.market)+' · '+escapeHtml(h.tf)+(h.kind?' · '+escapeHtml(h.kind):'')+'</span></div>' +
       '<span class="badge '+(h.dir==='sell'?'b-red':'b-green')+'">'+(h.dir==='sell'?'SELL':'BUY')+'</span>' +
       '<div style="font-family:ui-monospace,Menlo,monospace;font-size:11.5px">E '+FMT(h.entry,2)+' · SL '+FMT(h.sl,2)+'<br>TP '+FMT(h.tp1,2)+' / '+FMT(h.tp2,2)+' / '+FMT(h.tp3,2)+'</div>' +
       '<span class="spacer"></span>' +
-      '<select class="resSel" data-id="'+h.id+'" style="width:auto;padding:4px 5px;font-size:11px">' +
+      '<select class="resSel" data-id="'+escapeHtml(h.id)+'" style="width:auto;padding:4px 5px;font-size:11px">' +
       ['open','TP1','TP2','TP3','SL','BE'].map(v=>'<option value="'+v+'" '+(v===h.result?'selected':'')+'>'+({open:'En cours',TP1:'TP1',TP2:'TP2',TP3:'TP3',SL:'Stop loss',BE:'BE'})[v]+'</option>').join('') +
       '</select>';
     el.appendChild(row);
@@ -2109,13 +2183,40 @@ function alertLevel(r){
 
 /* --- alertes : stockage + diffusion --- */
 const ALERT_KEY = 'signaux_live_alerts_v1';
-function loadAlerts(){ try{ return JSON.parse(localStorage.getItem(ALERT_KEY) || '[]'); }catch(e){ return []; } }
-function saveAlerts(a){ try{ localStorage.setItem(ALERT_KEY, JSON.stringify(a.slice(-120))); }catch(e){} }
-let SOUND_ON = localStorage.getItem('signaux_live_sound') !== '0';
+function loadAlerts(){
+  const stored = storageJSON(ALERT_KEY, []);
+  if(!Array.isArray(stored)) return [];
+  const validTfs = new Set(['M1','M3','M5','M15','H1','H4','D1']);
+  const now = Date.now();
+  return stored.filter(isRecord).slice(-120).map(a=>{
+    const mk = MARKETS.find(m=>m.id === a.market);
+    const stamp = Date.parse(boundedText(a.at,40));
+    const zone = Array.isArray(a.zone) && a.zone.length === 2 && a.zone.every(v=>finiteValue(v) !== null)
+      ? a.zone.map(finiteValue) : null;
+    return {
+      id:boundedText(a.id,80), key:boundedText(a.key,240), bandKey:boundedText(a.bandKey,200),
+      at:Number.isFinite(stamp) && stamp <= now + 5*60000 ? new Date(stamp).toISOString() : '',
+      market:mk ? mk.id : 'UNKNOWN', mname:mk ? shortName(mk) : 'Marché inconnu', dec:mk ? mk.dec : 2,
+      prof:a.prof === 'trend' ? 'trend' : 'm15', kind:boundedText(a.kind,24),
+      tf:validTfs.has(a.tf) ? a.tf : 'M15', dir:a.dir === 'sell' ? 'sell' : 'buy',
+      style:boundedText(a.style,24), price:finiteValue(a.price), entry:finiteValue(a.entry), zone,
+      sl:finiteValue(a.sl), tp1:finiteValue(a.tp1), tp2:finiteValue(a.tp2),
+      rr1:finiteValue(a.rr1), rrTarget:finiteValue(a.rrTarget), tpRR:finiteValue(a.tpRR),
+      conf:Math.max(0,Math.min(100,finiteValue(a.conf) || 0)),
+      level:a.level === 'ENTREE' ? 'ENTREE' : 'ZONE', prio:Math.max(0,Math.min(3,finiteValue(a.prio) || 0)),
+      label:boundedText(a.label,240), status:boundedText(a.status,240), graph:a.graph === true
+    };
+  }).filter(a=> !!a.at);
+}
+function saveAlerts(a){ return Array.isArray(a) && storageSet(ALERT_KEY, JSON.stringify(a.slice(-120))); }
+let SOUND_ON = storageGet('signaux_live_sound', '1') !== '0';
 
 function toast(msg, cls){
   const box = $('#toastBox'); if(!box) return;
-  const d = document.createElement('div'); if(cls) d.className = cls; d.innerHTML = msg;
+  const d = document.createElement('div');
+  if(cls && ['act','watch','err'].includes(cls)) d.className = cls;
+  d.textContent = String(msg == null ? '' : msg).replace(/<br\s*\/?\s*>/gi, '\n').replace(/<\/?b>/gi, '');
+  d.style.whiteSpace = 'pre-line';
   box.appendChild(d); setTimeout(()=>{ try{ d.remove(); }catch(e){} }, 12000);
 }
 function beep(){
@@ -2173,15 +2274,21 @@ function sysNotify(title, body){
     new Notification(title, { body: body, tag: 'signaux-live' });
   }catch(e){ /* file:// ou navigateur sans support : l'alerte reste dans la page */ }
 }
-function tgCfg(){ try{ return JSON.parse(localStorage.getItem('signaux_live_tg') || '{}'); }catch(e){ return {}; } }
+// Les identifiants Telegram ne sont jamais persistés : ils ne vivent que dans cette page.
+const TG_RUNTIME = { token:'', chat:'', on:false };
+function tgCfg(){ return TG_RUNTIME; }
+function validTelegramToken(value){ return /^[0-9]{5,15}:[A-Za-z0-9_-]{20,100}$/.test(String(value || '')); }
+function validTelegramChat(value){ return /^(?:-?[0-9]{1,20}|@[A-Za-z0-9_]{5,32})$/.test(String(value || '')); }
 async function tgSend(text){
   const c = tgCfg(); if(!c.token || !c.chat || !c.on) return null;
+  if(!validTelegramToken(c.token) || !validTelegramChat(c.chat)) return { ok:false, description:'Configuration Telegram invalide.' };
   try{
-    const r = await fetch('https://api.telegram.org/bot' + c.token + '/sendMessage', {
+    const j = await fetchJSON('https://api.telegram.org/bot' + c.token + '/sendMessage', {
       method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({ chat_id: c.chat, text: text, disable_web_page_preview: true }) });
-    return await r.json();
-  }catch(e){ return { ok:false, description:String(e) }; }
+      body: JSON.stringify({ chat_id:c.chat, text:String(text).slice(0,4096), disable_web_page_preview:true })
+    }, 'Telegram');
+    return isRecord(j) ? j : { ok:false, description:'Réponse Telegram invalide.' };
+  }catch(e){ return { ok:false, description:(e && /délai/i.test(String(e.message))) ? 'Délai de réponse Telegram dépassé.' : 'Échec réseau ou autorisation Telegram.' }; }
 }
 function alertText(r, lv){
   const s = r.sig, d = r.mk.dec, F = v => (v == null || !isFinite(v)) ? '—' : FMT(v, d), P = r.prof;
@@ -2270,9 +2377,9 @@ function renderAlerts(){
       '<div style="flex:1;min-width:180px">' +
         '<div class="row" style="gap:5px">' +
           '<span class="badge ' + (sell?'b-red':'b-green') + '">' + (sell?'VENTE':'ACHAT') + '</span>' +
-          '<span class="badge b-gold">🕒 ' + (a.graph ? (a.tf || 'M3') : 'M15') + '</span>' +
+          '<span class="badge b-gold">🕒 ' + escapeHtml(a.graph ? (a.tf || 'M3') : 'M15') + '</span>' +
           (a.style === 'counter' ? '<span class="badge b-gold">TACTIQUE</span>' : '') +
-          '<b>' + a.mname + '</b><span class="note">' + a.tf + ' · ' + Math.round(a.conf) + '%</span>' +
+          '<b>' + escapeHtml(a.mname) + '</b><span class="note">' + escapeHtml(a.tf) + ' · ' + escapeHtml(Math.round(a.conf)) + '%</span>' +
         '</div>' +
         '<div style="font-family:ui-monospace,Menlo,monospace;font-size:11.5px;margin-top:4px">' +
           (a.zone ? 'OB ' + FMT(a.zone[0], a.dec) + '–' + FMT(a.zone[1], a.dec) + ' · ' : '') +
@@ -2281,7 +2388,7 @@ function renderAlerts(){
               : a.graph ? ' <span class="note">(prochain pivot)</span>' : ' <span class="note">(BOS post-session)</span>') +
           ' · R:R ' + (a.rr1 ? '1:' + Number(a.rr1).toFixed(2) : '—') +
           (a.tpRR != null ? '<br><b>Sortie R:R 1:' + (a.rrTarget || 3) + ' : ' + FMT(a.tpRR, a.dec) + '</b>' : '') + '</div>' +
-        '<div class="note" style="margin-top:3px">' + a.label + '</div>' +
+        '<div class="note" style="margin-top:3px">' + escapeHtml(a.label) + '</div>' +
       '</div>';
     el.appendChild(row);
   });
@@ -2297,47 +2404,88 @@ $('#btnNotif').addEventListener('click', async ()=>{
   }catch(e){ toast('Notifications indisponibles ici — les alertes restent dans la page.', 'err'); }
 });
 $('#btnSound').addEventListener('click', ()=>{
-  SOUND_ON = !SOUND_ON; localStorage.setItem('signaux_live_sound', SOUND_ON ? '1' : '0');
+  SOUND_ON = !SOUND_ON; storageSet('signaux_live_sound', SOUND_ON ? '1' : '0');
   $('#btnSound').textContent = '🔊 Son : ' + (SOUND_ON ? 'ON' : 'OFF'); if(SOUND_ON) beep();
 });
 if(!SOUND_ON) $('#btnSound').textContent = '🔊 Son : OFF';
 
-/* Telegram */
-(function(){
-  const c = tgCfg();
-  if(c.token) $('#tgToken').value = c.token; if(c.chat) $('#tgChat').value = c.chat;
-  if(c.on && c.token && c.chat) $('#tgOn').value = '1';
-})();
+/* Telegram — identifiants de session uniquement, jamais en stockage persistant. */
 $('#tgOn').addEventListener('change', ()=>{
-  const c = tgCfg(); c.on = $('#tgOn').value === '1';
-  if(c.on && (!c.token || !c.chat)){ $('#tgBox').open = true; toast('Renseigne le token et le chat id Telegram ci-dessous.', 'watch'); }
-  localStorage.setItem('signaux_live_tg', JSON.stringify(c));
+  const enabled = $('#tgOn').value === '1';
+  if(enabled && (!validTelegramToken(TG_RUNTIME.token) || !validTelegramChat(TG_RUNTIME.chat))){
+    TG_RUNTIME.on = false; $('#tgOn').value = '0'; $('#tgBox').open = true;
+    toast('Enregistre un token et un chat id valides pour cette session avant d’activer Telegram.', 'watch');
+    return;
+  }
+  TG_RUNTIME.on = enabled;
+  if(!enabled){
+    TG_RUNTIME.token = ''; TG_RUNTIME.chat = '';
+    $('#tgToken').value = ''; $('#tgChat').value = '';
+    toast('Telegram désactivé ; token et chat id effacés de cette session.', 'watch');
+  }
 });
 $('#btnTgSave').addEventListener('click', ()=>{
-  const c = { token: $('#tgToken').value.trim(), chat: $('#tgChat').value.trim(), on: $('#tgOn').value === '1' };
-  localStorage.setItem('signaux_live_tg', JSON.stringify(c));
-  toast(c.token && c.chat ? '✅ Telegram enregistré' : 'Token ou chat id manquant', c.token && c.chat ? '' : 'err');
+  const token = $('#tgToken').value.trim(), chat = $('#tgChat').value.trim();
+  if(!validTelegramToken(token) || !validTelegramChat(chat)){
+    toast('Format invalide : vérifie le token du bot et le chat id Telegram.', 'err');
+    return;
+  }
+  TG_RUNTIME.token = token; TG_RUNTIME.chat = chat;
+  TG_RUNTIME.on = $('#tgOn').value === '1';
+  $('#tgToken').value = ''; $('#tgChat').value = '';
+  toast(TG_RUNTIME.on ? '✅ Telegram prêt pour cette session.' : '✅ Identifiants chargés en mémoire. Active Telegram pour envoyer les alertes.');
 });
 $('#btnTgTest').addEventListener('click', async ()=>{
-  const c = tgCfg(); if(!c.token || !c.chat){ toast('Enregistre d\'abord le token et le chat id.', 'err'); return; }
-  if(!c.on){ toast('Active d\'abord Telegram pour envoyer le test.', 'watch'); return; }
+  const c = tgCfg();
+  if(!validTelegramToken(c.token) || !validTelegramChat(c.chat)){ toast('Saisis et charge des identifiants valides pour cette session.', 'err'); return; }
+  if(!c.on){ toast('Active Telegram pour envoyer le test.', 'watch'); return; }
   const j = await tgSend('✅ Test Signaux Trading — les alertes Telegram fonctionnent.');
   toast(j && j.ok ? '✅ Message de test envoyé sur Telegram' : '❌ Échec Telegram : ' + ((j && j.description) || 'réseau'), j && j.ok ? '' : 'err');
 });
 
 /* --- rendu du scan --- */
 function slimResult(r){
-  if(r.error) return { id:r.mk.id, pk:r.prof.key, error:String(r.error) };
+  if(r.error) return { id:r.mk.id, pk:r.prof.key, error:boundedText(String(r.error),240) };
   const v = r.v || {};
-  return { id: r.mk.id, pk: r.prof.key, price: r.price, sig: r.sig,
-    v: { bias: v.bias, bias_label: v.bias_label, confidence: v.confidence, verdict: v.verdict,
-         detail: v.detail, warnings: v.warnings, signal: null } };
+  return { id:r.mk.id, pk:r.prof.key, price:r.price, atr:r.ex && r.ex.atr,
+    t4:r.trend && r.trend.t4 && r.trend.t4.dir, t1:r.trend && r.trend.t1 && r.trend.t1.dir,
+    sig:r.sig, v:{ bias:v.bias, bias_label:v.bias_label, confidence:v.confidence, verdict:v.verdict } };
 }
-function expandSlim(s){
-  const mk = MARKETS.find(m=> m.id === s.id), prof = SCAN_PROFILES[s.pk];
+function normalizeCachedSignal(raw){
+  if(!isRecord(raw)) return null;
+  const zone = Array.isArray(raw.zone) && raw.zone.length === 2 && raw.zone.every(v=>finiteValue(v) !== null) ? raw.zone.map(finiteValue) : null;
+  const normDetails = value => Array.isArray(value) ? value.slice(0,12).filter(isRecord).map(x=>({
+    tf:boundedText(x.tf,12), kind:boundedText(x.kind,80), ok:x.ok === true
+  })) : [];
+  const conf = isRecord(raw.conf) ? {
+    ok:raw.conf.ok === true, kind:boundedText(raw.conf.kind,80), details:normDetails(raw.conf.details),
+    pat:isRecord(raw.conf.pat) ? { ok:raw.conf.pat.ok === true, patterns:normDetails(raw.conf.pat.patterns) } : null
+  } : null;
+  const zoneItems = Array.isArray(raw.zoneItems) ? raw.zoneItems.slice(0,12).filter(isRecord).map(x=>({type:boundedText(x.type,60)})) : [];
+  return {
+    dir:raw.dir === 'buy' || raw.dir === 'sell' ? raw.dir : null,
+    kind:['wait','counter','continuation','trend'].includes(raw.kind) ? raw.kind : 'wait',
+    kindLabel:boundedText(raw.kindLabel,80), status_ok:raw.status_ok === true,
+    status:boundedText(raw.status,240), entry:finiteValue(raw.entry), sl:finiteValue(raw.sl), tp:finiteValue(raw.tp),
+    rr:finiteValue(raw.rr), zone, conf, zoneItems,
+    ob:isRecord(raw.ob) ? {touched:raw.ob.touched === false ? false : raw.ob.touched === true ? true : null} : null,
+    engulfed:raw.engulfed === true
+  };
+}
+function expandSlim(raw){
+  if(!isRecord(raw)) return null;
+  const mk = MARKETS.find(m=>m.id === raw.id);
+  const prof = Object.prototype.hasOwnProperty.call(SCAN_PROFILES, raw.pk) ? SCAN_PROFILES[raw.pk] : null;
   if(!mk || !prof) return null;
-  if(s.error) return { mk, prof, error:s.error };
-  return { mk, prof, v: s.v, sig: s.sig, price: s.price, ex: { price: s.price } };
+  if(typeof raw.error === 'string') return {mk,prof,error:boundedText(raw.error,240)};
+  const price=finiteValue(raw.price), sourceV=isRecord(raw.v)?raw.v:{};
+  if(price === null) return null;
+  const dir=value=>['up','down','range'].includes(value)?value:'range';
+  const confidence=finiteValue(sourceV.confidence);
+  return {mk,prof,price,sig:normalizeCachedSignal(raw.sig),
+    v:{confidence:confidence===null?0:Math.max(0,Math.min(100,confidence)),
+       verdict:boundedText(sourceV.verdict,180),bias_label:boundedText(sourceV.bias_label,80)},
+    ex:{price,atr:finiteValue(raw.atr)||0},trend:{t4:{dir:dir(raw.t4)},t1:{dir:dir(raw.t1)}}};
 }
 let SCAN_LAST = [];
 function scanOutcome(r){
@@ -2358,7 +2506,7 @@ function renderScan(results, stamp){
     '<span class="badge b-green">✅ ' + ok.length + ' marchés analysés</span>' +
     (errs.length ? '<span class="badge b-grey">⚠️ ' + errs.length + ' indisponibles</span>' : '') +
     '<span class="spacer note">' + new Date(stamp||Date.now()).toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'}) + '</span></div>' +
-    (errs.length ? '<div class="note" style="margin-top:4px">Non lisibles : ' + errs.map(e=> e.mk.name.split('—')[0].trim()+' ('+e.prof.label+')').join(', ') + '</div>' : '');
+    (errs.length ? '<div class="note" style="margin-top:4px">Non lisibles : ' + errs.map(e=> escapeHtml(e.mk.name.split('—')[0].trim())+' ('+escapeHtml(e.prof.label)+')').join(', ') + '</div>' : '');
 
   el.innerHTML = '';
   Object.keys(SCAN_PROFILES).forEach(pk=>{
@@ -2370,9 +2518,9 @@ function renderScan(results, stamp){
     });
     const card = document.createElement('div'); card.className = 'card';
     card.innerHTML = '<div class="sec-h">' +
-      '<span class="badge b-gold">' + P.badge + '</span>' +
-      '<span class="note">' + P.how + ' · confiance = biais du TF supérieur</span><span class="spacer"></span><span class="badge b-grey">' + rows.length + ' résultats · ' + P.hold + '</span></div>' +
-      '<div class="note" style="margin-bottom:8px">' + P.focus + '</div>';
+      '<span class="badge b-gold">' + escapeHtml(P.badge) + '</span>' +
+      '<span class="note">' + escapeHtml(P.how) + ' · confiance = biais du TF supérieur</span><span class="spacer"></span><span class="badge b-grey">' + rows.length + ' résultats · ' + escapeHtml(P.hold) + '</span></div>' +
+      '<div class="note" style="margin-bottom:8px">' + escapeHtml(P.focus) + '</div>';
     if(!rows.length){ card.insertAdjacentHTML('beforeend', '<div class="note">Aucun résultat pour cet horizon.</div>'); el.appendChild(card); return; }
     rows.forEach(r=>{
       const d = r.mk.dec;
@@ -2415,18 +2563,18 @@ function renderScan(results, stamp){
             : '<span class="badge ' + (sell?'b-red':'b-green') + '">' + (sell?'VENTE':'ACHAT') + (counter ? ' TACTIQUE' : '') + '</span>') +
           '<b style="font-size:13px">' + shortName(r.mk) + '</b>' +
           '<span class="badge b-grey">' + P.execTf + '</span>' +
-          '<span class="badge ' + outcome.cls + '" style="white-space:normal;line-height:1.3">Résultat : ' + outcome.label + '</span>' +
+          '<span class="badge ' + outcome.cls + '" style="white-space:normal;line-height:1.3">Résultat : ' + escapeHtml(outcome.label) + '</span>' +
           (lv ? '<span class="badge ' + (lv.prio===3?'b-green':lv.prio===2?'b-gold':'b-blue') + '" style="white-space:normal;line-height:1.3">' + (lv.prio===3?'🎯 SETUP COMPLET':lv.prio===2?'🟡 DANS L\'OB':'👀 OB PROCHE') + '</span>' : '') +
           '<span class="spacer"></span>' +
           '<b style="color:var(--muted);font-size:12px">biais ' + Math.round(r.v.confidence) + '%</b>' +
         '</div>' +
         '<div class="row" style="margin-top:5px;gap:5px">' +
           ((P.key === 'trend' && s.kind === 'wait' && !s.zone)
-            ? '<span class="badge b-grey" style="white-space:normal;line-height:1.3">H4 ' + r.trend.t4.dir + ' · H1 ' + r.trend.t1.dir + ' → aucune tendance nette confirmée</span>'
-            : '<span class="badge ' + distLabel(r).cls + '" style="white-space:normal;line-height:1.3">📍 ' + distLabel(r).txt + '</span>') +
+            ? '<span class="badge b-grey" style="white-space:normal;line-height:1.3">H4 ' + escapeHtml(r.trend.t4.dir) + ' · H1 ' + escapeHtml(r.trend.t1.dir) + ' → aucune tendance nette confirmée</span>'
+            : '<span class="badge ' + distLabel(r).cls + '" style="white-space:normal;line-height:1.3">📍 ' + escapeHtml(distLabel(r).txt) + '</span>') +
           ((P.key === 'trend')
             ? ((s.conf && s.conf.ok)
-                ? '<span class="badge b-green" style="white-space:normal;line-height:1.3">✅ confirmation : ' + s.conf.kind + '</span>'
+                ? '<span class="badge b-green" style="white-space:normal;line-height:1.3">✅ confirmation : ' + escapeHtml(s.conf.kind) + '</span>'
                 : ((s.zone && s.kindLabel === 'PAS DE TRADE')
                    ? '<span class="badge b-gold" style="white-space:normal;line-height:1.3">⛔ prix dans la zone sans confirmation → PAS DE TRADE</span>'
                    : '<span class="badge b-grey" style="white-space:normal;line-height:1.3">⏳ en attente du prix dans la zone</span>'))
@@ -2435,9 +2583,9 @@ function renderScan(results, stamp){
               : '<span class="badge ' + (s.engulfed?'b-green':'b-grey') + '" style="white-space:normal;line-height:1.3">' + (s.engulfed ? '✅ avalement formé' : '⏳ avalement pas encore') + '</span>')) +
         '</div>' +
         (P.key==='trend' && s.conf && s.conf.details && s.conf.details.length
-          ? '<div class="note" style="margin-top:5px">Confirmation — ' + s.conf.details.map(c=> c.tf + ' : ' + (c.ok ? '✅ ' + c.kind : '✕')).join(' · ')
-            + (s.conf.pat && s.conf.pat.patterns && s.conf.pat.patterns.length
-                ? '<br>Figures — ' + s.conf.pat.patterns.map(d=> d.tf + ' : ' + (d.ok ? '✅ ' + d.kind : '✕')).join(' · ') : '') + '</div>'
+          ? '<div class="note" style="margin-top:5px">Confirmation — ' + s.conf.details.slice(0,12).map(c=> escapeHtml(c.tf) + ' : ' + (c.ok ? '✅ ' + escapeHtml(c.kind) : '✕')).join(' · ')
+            + (s.conf.pat && Array.isArray(s.conf.pat.patterns) && s.conf.pat.patterns.length
+                ? '<br>Figures — ' + s.conf.pat.patterns.slice(0,12).map(d=> escapeHtml(d.tf) + ' : ' + (d.ok ? '✅ ' + escapeHtml(d.kind) : '✕')).join(' · ') : '') + '</div>'
           : '') +
         '<div class="sgrid">' +
           '<div><div class="lbl">' + (P.key==='trend' ? 'Zone (confluence)' : 'Order block') + '</div><div class="val">' + (s.zone ? v1(s.zone[0]) + ' – ' + v1(s.zone[1]) : '—') + '</div></div>' +
@@ -2448,9 +2596,9 @@ function renderScan(results, stamp){
           '<div><div class="lbl">R:R</div><div class="val">' + (s.rr ? '1:' + s.rr.toFixed(2) : '—') + '</div></div>' +
           '<div><div class="lbl">Prix actuel</div><div class="val">' + v1(r.price) + '</div></div>' +
         '</div>' +
-        (P.key==='trend' && s.zoneItems && s.zoneItems.length ? '<div class="note" style="margin-top:5px">Confluences : ' + s.zoneItems.map(x=>x.type).join(' + ') + '</div>' : '') +
+        (P.key==='trend' && Array.isArray(s.zoneItems) && s.zoneItems.length ? '<div class="note" style="margin-top:5px">Confluences : ' + s.zoneItems.slice(0,12).map(x=>escapeHtml(x.type)).join(' + ') + '</div>' : '') +
         '<div class="row" style="margin-top:7px;gap:6px">' +
-          '<span class="badge ' + (s.status_ok?'b-green':(s.kindLabel==='ENTRÉE AGRESSIVE POSSIBLE'?'b-gold':'b-grey')) + '" style="white-space:normal;line-height:1.3">' + s.status + '</span>' +
+          '<span class="badge ' + (s.status_ok?'b-green':(s.kindLabel==='ENTRÉE AGRESSIVE POSSIBLE'?'b-gold':'b-grey')) + '" style="white-space:normal;line-height:1.3">' + escapeHtml(s.status) + '</span>' +
           '<span class="spacer"></span>' +
           '<button class="btn-ghost btnDetail" data-mk="' + r.mk.id + '" data-tf="' + P.tfParam + '" style="padding:5px 9px;font-size:11.5px">Analyse détaillée →</button>' +
         '</div>';
@@ -2497,7 +2645,7 @@ async function scanAll(){
     // alertes
     let n = 0;
     results.filter(r=> !r.error).forEach(r=>{ const lv = alertLevel(r); if(lv && pushAlert(r, lv)) n++; });
-    try{ localStorage.setItem('signaux_live_scan_v1', JSON.stringify({ at: stamp, rows: results.map(slimResult) })); }catch(e){}
+    storageSet('signaux_live_scan_v1', JSON.stringify({ at:stamp, rows:results.map(slimResult).slice(-30) }));
     const lvls = results.filter(r=> !r.error).map(r=> alertLevel(r)).filter(Boolean);
     const asiaRes2 = results.filter(r=> !r.error && r.prof.key !== 'trend');
     const trendRes2 = results.filter(r=> !r.error && r.prof.key === 'trend');
@@ -2509,7 +2657,7 @@ async function scanAll(){
       nEnt + ' setup(s) complet(s) · ' + nZone + ' dans l\'OB · ' + nNear + ' OB proche(s)' +
       (n ? ' · <b>' + n + ' nouvelle(s) alerte(s)</b>' : ' · aucune nouvelle alerte');
   }catch(e){
-    $('#scanStatus').innerHTML = '<div class="err">Scan interrompu : ' + ((e && e.message) || e) + '</div>';
+    $('#scanStatus').innerHTML = '<div class="err">Scan interrompu : ' + escapeHtml((e && e.message) || e) + '</div>';
   }finally{
     SCANNING = false; btn.disabled = false; btn.innerHTML = '🔍 Scanner les 9 marchés → alertes';
   }
@@ -2537,7 +2685,7 @@ function tzLabelOf(v){ return v === 0 ? 'GMT+0 (UTC)' : 'GMT+' + v; }
     const el = $(sel); if(!el) return;
     el.addEventListener('change', ()=>{
       const val = parseInt(el.value, 10) || 0;
-      localStorage.setItem('signaux_live_tz', String(val));
+      storageSet('signaux_live_tz', String(val));
       if($('#sTz')) $('#sTz').value = String(val);
       if($('#tz')) $('#tz').value = String(val);
       toast('🕗 Session asiatique lue en ' + tzLabelOf(val) + ' (00:00–08:00)');
@@ -3076,8 +3224,17 @@ function graphDraw(D){
    par marché / sens / niveau, avec un délai de garde.
    ===================================================================== */
 const GALERT_KEY = 'signaux_live_graph_alerts_v1';
-function gAlertState(){ try{ return JSON.parse(localStorage.getItem(GALERT_KEY) || '{}'); }catch(e){ return {}; } }
-function gAlertSave(s){ try{ localStorage.setItem(GALERT_KEY, JSON.stringify(s)); }catch(e){} }
+function gAlertState(){
+  const stored = storageJSON(GALERT_KEY, {});
+  if(!isRecord(stored)) return {};
+  const now = Date.now(), clean = Object.create(null);
+  Object.entries(stored).slice(-200).forEach(([key,value])=>{
+    const stamp=finiteValue(value);
+    if(stamp !== null && stamp > now-7*24*3600000 && stamp <= now) clean[boundedText(key,240)] = stamp;
+  });
+  return clean;
+}
+function gAlertSave(state){ if(isRecord(state)) storageSet(GALERT_KEY, JSON.stringify(state)); }
 
 /* construit une alerte « exploitable » à partir du graphique live */
 function graphAlertOf(D, confRes){
@@ -3099,58 +3256,60 @@ function graphAlertOf(D, confRes){
   return { lv, inZone, confOk, patOk, dz };
 }
 
-function graphAlert(D, pat){
+async function graphAlert(D, pat){
   const g = graphAlertOf(D, pat); if(!g) return null;
   const s = D.sig, lv = g.lv, now = Date.now();
-  const step = Math.max(Math.abs(s.entry || D.price) * 0.005, 1e-9);
+  const entry = s.entry == null ? D.price : s.entry;
+  const step = Math.max(Math.abs(entry || D.price) * 0.005, 1e-9);
   const bandKey = [D.mkId, 'graph', D.tf, s.dir].join('|');
-  const key = bandKey + '|' + lv.level + '|' + Math.round((s.entry || D.price) / step);
-  const state = gAlertState();
-  const last = state[key];
+  const key = bandKey + '|' + lv.level + '|' + Math.round((entry || D.price) / step);
+  const state = gAlertState(), last = state[key];
   if(last){
     const cooldown = lv.prio === 1 ? 4*3600000 : 45*60000;
-    if(now - last < cooldown) return null;                            // déjà alerté récemment
+    if(now - last < cooldown) return null;
   }
+
+  const rrT = D.rrTarget || 3;
+  const tpRR = D.tpRR != null ? D.tpRR : tpForRR(s, rrT);
+  const lineTxt = (s.dir === 'sell' ? 'VENTE' : 'ACHAT') + ' ' + shortName(D.mk) + ' · ' + tfLabel(D.tf) +
+                  ' · Entrée ' + FMT(s.entry, D.dec) +
+                  ' · Sortie ' + (tpRR == null ? '—' : FMT(tpRR, D.dec)) + ' (R:R 1:' + rrT + ')' +
+                  ' · SL ' + FMT(s.sl, D.dec);
+  const rec = { id:now+'-'+Math.floor(Math.random()*999), key, bandKey,
+    at:new Date().toISOString(), market:D.mkId, mname:shortName(D.mk), dec:D.dec,
+    prof:'trend', kind:kindOfTf(D.tf), tf:tfLabel(D.tf), dir:s.dir, style:s.kind,
+    price:D.price, entry:s.entry, zone:s.zone, sl:s.sl, tp1:s.tp, tp2:s.tp,
+    rr1:s.rr || 0, rrTarget:rrT, tpRR, conf:(D.t1 && D.t1.dir !== 'range' ? 92 : 70),
+    level:lv.level, prio:lv.prio, label:lv.label, status:s.status, graph:true };
+  const alerts = loadAlerts(); alerts.push(rec);
+  const alertSaved = saveAlerts(alerts);
   state[key] = now; gAlertSave(state);
 
-  // enregistrement dans l'historique des alertes (même liste que le scanner)
-  try{
-    const al = loadAlerts();
-    const rec = { id: now + '-' + Math.floor(Math.random()*999), key: key, bandKey: bandKey,
-      at: new Date().toISOString(), market: D.mkId, mname: shortName(D.mk), dec: D.dec,
-      prof: 'trend', kind: kindOfTf(D.tf), tf: tfLabel(D.tf), dir: s.dir, style: s.kind,
-      price: D.price, entry: s.entry, zone: s.zone, sl: s.sl, tp1: s.tp, tp2: s.tp,
-      rr1: s.rr || 0, rrTarget: rrT, tpRR: tpRR, conf: (D.t1 && D.t1.dir !== 'range' ? 92 : 70), level: lv.level, prio: lv.prio,
-      label: lv.label, status: s.status, graph: true };
-    al.push(rec); saveAlerts(al);
-    const rrT = D.rrTarget || 3;
-    const tpRR = D.tpRR != null ? D.tpRR : tpForRR(s, rrT);
-    const lineTxt = (s.dir === 'sell' ? 'VENTE' : 'ACHAT') + ' ' + shortName(D.mk) + ' · ' + tfLabel(D.tf) +
-                    ' · Entrée ' + FMT(s.entry, D.dec) +
-                    ' · Sortie ' + (tpRR == null ? '—' : FMT(tpRR, D.dec)) + ' (R:R 1:' + rrT + ')' +
-                    ' · SL ' + FMT(s.sl, D.dec);
-    toast('<b>' + lv.label + '</b><br>' + lineTxt, lv.level === 'ENTREE' ? 'act' : 'watch');
-    if(lv.prio >= 2) beepOpportunity(); else beep();
-    sysNotify(lv.label + ' — ' + (s.dir === 'sell' ? 'VENTE' : 'ACHAT'), lineTxt);
-    // texte pour Telegram
+  toast(lv.label + '\n' + lineTxt, lv.level === 'ENTREE' ? 'act' : 'watch');
+  if(lv.prio >= 2) beepOpportunity(); else beep();
+  sysNotify(lv.label + ' — ' + (s.dir === 'sell' ? 'VENTE' : 'ACHAT'), lineTxt);
+  const telegramAttempted = !!TG_RUNTIME.on;
+  let telegramSent = false;
+  if(telegramAttempted){
     const L = [];
     L.push(lv.prio === 3 ? '🎯 ALERTE GRAPHIQUE LIVE — STRATÉGIE 2 (TENDANCE H4/H1)' : '👀 ZONE À SURVEILLER — GRAPHIQUE LIVE');
     L.push((s.dir === 'sell' ? '🔴 VENTE' : '🟢 ACHAT') + ' · ' + shortName(D.mk) + ' · ' + tfLabel(D.tf));
     L.push('Tendance H4 : ' + D.t4.dir + ' | H1 : ' + D.t1.dir);
     L.push('Prix : ' + FMT(D.price, D.dec));
     L.push('Zone de confluence : ' + FMT(s.zone[0], D.dec) + ' – ' + FMT(s.zone[1], D.dec));
-    if(s.zoneItems && s.zoneItems.length) L.push('Éléments : ' + s.zoneItems.map(x=>x.type).join(' + '));
+    if(Array.isArray(s.zoneItems) && s.zoneItems.length) L.push('Éléments : ' + s.zoneItems.slice(0,12).map(x=>boundedText(x.type,60)).join(' + '));
     L.push('Entrée : ' + FMT(s.entry, D.dec) + ' | SL ' + FMT(s.sl, D.dec) + ' | TP ' + FMT(s.tp, D.dec));
     if(s.rr) L.push('R:R 1:' + s.rr.toFixed(2));
     if(tpRR != null) L.push('🎯 Sortie R:R 1:' + rrT + ' : ' + FMT(tpRR, D.dec));
-    if(pat && pat.pat && pat.pat.patterns && pat.pat.patterns.length)
-      L.push('Figures : ' + pat.pat.patterns.map(d=> d.tf + (d.ok ? ' OK (' + d.kind + ')' : ' non')).join(' · '));
-    L.push('Statut : ' + s.status);
+    if(pat && pat.pat && Array.isArray(pat.pat.patterns) && pat.pat.patterns.length)
+      L.push('Figures : ' + pat.pat.patterns.slice(0,12).map(d=>boundedText(d.tf,12)+(d.ok?' OK ('+boundedText(d.kind,80)+')':' non')).join(' · '));
+    L.push('Statut : ' + boundedText(s.status,240));
     L.push('(analyse technique éducative, pas un conseil en investissement)');
-    tgSend(L.join('\n'));
-    renderAlerts();
-  }catch(e){ console.warn('graphAlert', e); }
-  return lv;
+    const response = await tgSend(L.join('\n'));
+    telegramSent = !!(response && response.ok);
+  }
+  try{ renderAlerts(); }catch(e){ console.warn('render graph alert',e); }
+  return { ...lv, alertSaved, telegramAttempted, telegramSent };
 }
 
 /* affichage de l'état d'alerte sous le graphique */
@@ -3173,8 +3332,10 @@ function graphAlertBox(D, res, confRes){
       ' (R:R 1:' + (D.rrTarget || 3) + ') · SL <b>' + FMT(s2.sl, dd) + '</b></div>'
     : '';
   el.innerHTML = '<div class="row" style="gap:6px"><span class="badge ' + cls + '" style="white-space:normal;line-height:1.3">' +
-    (res ? '🔔 ALERTE ENVOYÉE — ' : '🔔 ') + g.lv.label + '</span></div>' + lvTxt +
-    (res ? '<div class="note" style="margin-top:4px">Alerte enregistrée dans l\'historique et envoyée (bandeau, son, notification, Telegram si activé).</div>'
+    (res ? '🔔 ALERTE DÉCLENCHÉE — ' : '🔔 ') + escapeHtml(g.lv.label) + '</span></div>' + lvTxt +
+    (res ? '<div class="note" style="margin-top:4px">Alerte déclenchée dans le navigateur.' +
+      (res.alertSaved ? ' Historique local mis à jour.' : ' Historique local indisponible.') +
+      (res.telegramAttempted ? (res.telegramSent ? ' Message Telegram envoyé.' : ' Échec Telegram ; vérifie les identifiants.') : ' Telegram non activé.') + '</div>'
          : '<div class="note" style="margin-top:4px">Le graphique surveille cette zone : une alerte partira dès que la condition sera remplie (anti-doublon : 1 alerte par marché / sens / niveau).</div>');
 }
 
@@ -3182,18 +3343,18 @@ function graphAlertBox(D, res, confRes){
 function graphRead(D){
   const d = D.dec, F = p => (p == null || !isFinite(p)) ? '—' : FMT(p, d);
   const s = D.sig, out = [];
-  out.push('<div class="note">Marché : <b>' + (D.mk ? D.mk.name : D.mkId) + '</b> · unité : <b>' + tfLabel(D.tf) + '</b> · prix : <b>' + F(D.price) + '</b></div>');
-  out.push('<div class="note" style="margin-top:4px">Tendance H4 : <b>' + D.t4.dir + '</b> · H1 : <b>' + D.t1.dir + '</b> → ' +
-           (D.dir ? '<b>' + (D.dir === 'up' ? 'HAUSSIÈRE' : 'BAISSIÈRE') + '</b>' : '<b>INDÉTERMINÉE</b>') + '</div>');
+  out.push('<div class="note">Marché : <b>' + escapeHtml(D.mk ? D.mk.name : D.mkId) + '</b> · unité : <b>' + escapeHtml(tfLabel(D.tf)) + '</b> · prix : <b>' + F(D.price) + '</b></div>');
+  out.push('<div class="note" style="margin-top:4px">Tendance H4 : <b>' + escapeHtml(D.t4.dir) + '</b> · H1 : <b>' + escapeHtml(D.t1.dir) + '</b> → ' +
+           (D.dir ? '<b>' + escapeHtml(D.dir === 'up' ? 'HAUSSIÈRE' : 'BAISSIÈRE') + '</b>' : '<b>INDÉTERMINÉE</b>') + '</div>');
   if(D.ob) out.push('<div class="note" style="margin-top:4px">Order block : ' + F(D.ob.lo) + ' – ' + F(D.ob.hi) +
                     ' (dernière bougie avant impulsion de ' + D.ob.atr.toFixed(2) + ' ATR)</div>');
   if(D.fib) out.push('<div class="note" style="margin-top:4px">Fibonacci 50–78,6 % : ' + F(D.fib.lo) + ' – ' + F(D.fib.hi) + '</div>');
   if(D.sr && D.sr.length) out.push('<div class="note" style="margin-top:4px">S/R proches : ' + D.sr.map(x=> (x.type==='R'?'R ':'S ') + F(x.p)).join(' · ') + '</div>');
-  if(D.pat) out.push('<div class="note" style="margin-top:4px">Figure : <b>' + D.pat.kind + '</b> — ' + D.pat.detail + '</div>');
+  if(D.pat) out.push('<div class="note" style="margin-top:4px">Figure : <b>' + escapeHtml(D.pat.kind) + '</b> — ' + escapeHtml(D.pat.detail) + '</div>');
   if(s && s.zone) out.push('<div class="note" style="margin-top:4px">Zone de confluence : ' + F(s.zone[0]) + ' – ' + F(s.zone[1]) +
-                           (s.zoneItems ? ' (' + s.zoneItems.map(x=>x.type).join(' + ') + ')' : '') + '</div>');
+                           (Array.isArray(s.zoneItems) ? ' (' + s.zoneItems.slice(0,12).map(x=>escapeHtml(x.type)).join(' + ') + ')' : '') + '</div>');
   if(s && s.entry != null) out.push('<div class="note" style="margin-top:4px">Entrée <b>' + F(s.entry) + '</b> · SL <b>' + F(s.sl) + '</b> · TP <b>' + F(s.tp) + '</b>' +
-                           ' · R:R ' + (s.rr ? '1:' + s.rr.toFixed(2) : '—') + (s.status ? ' · ' + s.status : '') + '</div>');
+                           ' · R:R ' + (s.rr ? '1:' + s.rr.toFixed(2) : '—') + (s.status ? ' · ' + escapeHtml(s.status) : '') + '</div>');
   $('#gRead').innerHTML = out.join('') || '<div class="note">—</div>';
 }
 
@@ -3225,14 +3386,14 @@ async function graphLoad(){
           }catch(e){ pat = null; }
         }
         confRes = pat;
-        fired = graphAlert(D, pat);
+        fired = await graphAlert(D, pat);
       }
       graphAlertBox(D, fired, confRes);
     }catch(e3){ console.error('alert', e3); }
     $('#gStamp').textContent = new Date().toLocaleTimeString('fr-FR', {hour:'2-digit', minute:'2-digit', second:'2-digit'});
   }catch(e){
     $('#gStamp').textContent = 'erreur';
-    $('#gRead').innerHTML = '<div class="note">Impossible d\'afficher ' + tfLabel(tf) + ' pour ce marché (' + (e && e.message ? e.message : e) + ').</div>';
+    $('#gRead').innerHTML = '<div class="note">Impossible d\'afficher ' + escapeHtml(tfLabel(tf)) + ' pour ce marché (' + escapeHtml((e && e.message) ? e.message : e) + ').</div>';
     if($('#gSummary')) $('#gSummary').textContent = 'Les signaux ne sont pas disponibles, car le graphique n’a pas pu charger les données du marché.';
     console.error(e);
   }
@@ -3243,7 +3404,7 @@ async function graphLoad(){
 /* ----- init de la vue ----- */
 (function initGraph(){
   const sel = $('#gMarket');
-  if(sel){ sel.innerHTML = MARKETS.map(m=> '<option value="' + m.id + '">' + m.name + '</option>').join(''); }
+  if(sel){ sel.innerHTML = MARKETS.map(m=> '<option value="' + escapeHtml(m.id) + '">' + escapeHtml(m.name) + '</option>').join(''); }
   const go = $('#gGo');
   if(go) go.addEventListener('click', graphLoad);
   const ts = $('#gTestSound');
@@ -3290,13 +3451,15 @@ $('#tabHist').addEventListener('click', ()=> showView('hist'));
 /* --- au démarrage : restaurer le dernier scan + les alertes --- */
 (function initScan(){
   renderAlerts();
-  try{
-    const s = JSON.parse(localStorage.getItem('signaux_live_scan_v1') || 'null');
-    if(s && s.rows && s.rows.length){
-      const rows = s.rows.map(expandSlim).filter(Boolean);
-      if(rows.length){ renderScan(rows, s.at); $('#scanStatus').innerHTML = 'Dernier scan : ' + new Date(s.at).toLocaleString('fr-FR') + ' (résultats enregistrés — relance un scan pour actualiser)'; }
+  const saved = storageJSON('signaux_live_scan_v1', null);
+  if(isRecord(saved) && Array.isArray(saved.rows)){
+    const rows = saved.rows.slice(-30).map(expandSlim).filter(Boolean);
+    const at = finiteValue(saved.at), safeAt = at !== null && at > 0 && at <= Date.now()+86400000 ? at : Date.now();
+    if(rows.length){
+      renderScan(rows, safeAt);
+      $('#scanStatus').textContent = 'Dernier scan : ' + new Date(safeAt).toLocaleString('fr-FR') + ' (résultats enregistrés — relance un scan pour actualiser)';
     }
-  }catch(e){}
+  }
   setAuto(parseInt($('#autoSel').value, 10) || 0);
 })();
 

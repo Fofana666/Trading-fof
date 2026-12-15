@@ -1,81 +1,100 @@
 # Audit de sécurité — Trading-fof
 
 **Date :** 14 décembre 2026
+**Nature :** revue statique corrective du site et de son workflow GitHub Pages. Ce document ne constitue pas une certification ni la preuve qu’aucune vulnérabilité ne subsiste.
 
-**Périmètre :** dépôt courant (`README.md`, `SignauxLive.html`) et serveur de prévisualisation actif. Le dépôt contient une page HTML/JavaScript autonome, sans backend ni manifeste de dépendances.
+## Périmètre
+
+- `index.html` et sa copie `SignauxLive.html` : balises, scripts intégrés, points d’insertion DOM, appels réseau, entrées utilisateur et stockage navigateur.
+- `.github/workflows/pages.yml` : contenu effectivement publié et configuration du déploiement.
+- Analyse des données de marché externes et des données restaurées depuis `localStorage`.
+- Vérification ponctuelle de la dépendance intégrée `lightweight-charts@4.2.3` avec le registre npm.
+
+Le workflow Pages publie seulement `index.html` et `.nojekyll`. Les deux pages du dépôt sont synchronisées. Aucun backend n’est présent. Les repères du graphique sont des signaux courants, pas des ordres exécutés ; aucun historique fabriqué ni backtest n’a été ajouté.
 
 ## Résumé exécutif
 
-- **Aucun appel de placement d’ordre chez un courtier n’a été identifié.** L’application lit des bougies de marché publiques et calcule des signaux ; ce n’est pas un exécuteur de trades.
-- Les scripts font trois types de requêtes de lecture de marché (OKX, Kraken, Yahoo Finance). L’unique requête d’écriture repérée est `sendMessage` vers Telegram, après activation de Telegram et enregistrement d’un token/chat ID.
-- Aucun secret en dur n’a été détecté. Le token Telegram saisi par l’utilisateur est toutefois conservé en clair dans `localStorage` et utilisé dans le chemin de l’URL de l’API Telegram.
-- **Constats principaux :** données d’erreur et données persistées interpolées sans échappement dans du HTML ; stockage persistant du token Telegram ; absence de politique CSP dans le fichier lui-même.
-- L’analyse est un **audit statique approfondi du dépôt**, pas un test d’intrusion dynamique. Aucun scan de marché, message Telegram ni ordre financier n’a été envoyé pendant l’audit.
+Les défauts de rendu DOM et de confiance dans les données locales relevés lors de l’audit précédent ont été corrigés dans les chemins examinés : les messages d’erreur sont rendus comme texte, les valeurs dynamiques utilisées dans les fragments HTML sont échappées, et les structures locales sont bornées/normalisées avant affichage. Les appels réseau sont maintenant soumis à un délai maximal et leurs réponses OHLC sont filtrées.
 
-## Méthodes et vérifications
+La politique CSP a été ajoutée au document avec des hashes pour les deux scripts inline et une liste restrictive de destinations réseau. Le token Telegram n’est plus conservé dans `localStorage`, mais **il ne peut pas être gardé secret dans une application statique** : une alerte Telegram appelle directement l’API depuis le navigateur et le token reste visible au client ainsi que dans la requête. Un relais serveur privé est nécessaire pour supprimer ce risque.
 
-- Inventaire des balises HTML, scripts inline, liens, destinations réseau, stockage navigateur et points d’insertion DOM.
-- Vérification syntaxique (`node --check`) des deux scripts inline : **réussie**.
-- Vérification des appels : 4 sites `fetch` dans le code applicatif ; aucun `XMLHttpRequest`, WebSocket, `eval`, constructeur `Function`, accès cookies ou service worker détecté. Aucun script distant, formulaire, iframe, gestionnaire d’événement inline ou URL `javascript:` dans le HTML.
-- Analyse de dépendance temporaire avec `npm audit` pour `lightweight-charts@4.2.3` : **0 vulnérabilité connue signalée** par le registre lors du contrôle. Le code embarqué correspond au fichier de production officiel publié pour cette version. La version courante publiée au registre était `5.4.0`.
-- Contrôle HTTP local du serveur de prévisualisation : page `200`, CSP présente, `X-Content-Type-Options: nosniff`, et chemins `/.git/config` et `/README.md` refusés (`404`).
+Aucun appel de placement d’ordre chez un courtier n’a été identifié. L’application consomme des données publiques d’OKX, Kraken et Yahoo Finance ; Telegram est l’unique destination d’écriture et reste optionnelle. Aucun marché n’a été interrogé, aucun message Telegram envoyé et aucun ordre financier passé pendant les vérifications.
 
-## Constats
+## Constats et mesures
 
-### SEC-01 — Moyen — risque de DOM XSS via des messages d’erreur non échappés
+### SEC-01 — DOM XSS — corrigé dans les flux audités
 
-`fetchKraken()` incorpore le texte renvoyé par l’API dans une exception (`SignauxLive.html:404`). Cette exception est ensuite insérée dans `innerHTML` par le gestionnaire d’erreur de l’analyse (`:1036-1037`) et par celui du graphique (`:3100`). De même, la description d’erreur renvoyée par Telegram est concaténée dans un toast (`:2314`), rendu avec `innerHTML` (`:2107`).
+Les messages d’erreur provenant des API et plusieurs valeurs issues de l’état local étaient auparavant interpolés dans des sinks HTML. Cela pouvait transformer une réponse ou une donnée locale hostile en balisage dans l’origine du site.
 
-Si une de ces réponses externes contenait du HTML hostile, la page tenterait de l’interpréter. L’exploitation dépend d’une réponse malveillante ou compromise d’un service externe ; aucun champ libre utilisateur n’alimente directement ces appels. Sans CSP stricte sur l’hébergement, cela pourrait devenir une exécution de script dans l’origine de l’application et exposer notamment le token Telegram.
+**Mesures :**
 
-**Recommandation :** afficher les messages externes via `textContent`/nœuds texte ; réserver `innerHTML` au balisage constant. Valider le format des réponses et, si du balisage dynamique est indispensable, appliquer un échappement adapté au contexte.
+- `setStatus()` et `toast()` utilisent `textContent`/des nœuds texte pour les messages, y compris les erreurs réseau et Telegram.
+- Les champs de texte dynamiques encore insérés dans des templates `innerHTML`/`insertAdjacentHTML` sont échappés avec `escapeHtml`; les valeurs numériques sont formatées avant insertion. Les liens dynamiques concernés sont construits depuis des constantes et utilisent `rel="noopener noreferrer"` avec `target="_blank"`.
+- Les résultats venant du cache sont normalisés avant le rendu ; les noms de marché, unités de temps, directions, statuts et classes sont limités à des valeurs connues ou échappés.
+- La CSP refuse les scripts inline non autorisés et les scripts distants.
 
-### SEC-02 — Faible — données `localStorage` réinjectées sans validation dans le DOM
+**État résiduel :** les templates HTML existent encore pour le balisage statique. Le contrôle automatisé vérifie les hashes et la syntaxe, mais ne prouve pas l’absence de toute future régression XSS. Une revue navigateur et un test d’intrusion restent à faire.
 
-L’historique, les alertes et le dernier scan sont chargés depuis `localStorage`. Plusieurs valeurs de ces objets sont interpolées dans du HTML ou des attributs, notamment `h.market`, `h.tf`, `h.kind` et `h.id` (`:1336-1342`), `a.mname`, `a.tf` et `a.label` (`:2262-2273`), ainsi que le cache du scanner restauré au démarrage (`:3158-3161`).
+### SEC-02 — Données `localStorage` non fiables — atténué
 
-Ces valeurs sont produites par l’application en usage normal, mais le stockage local n’est pas une frontière de confiance : une entrée altérée ou préremplie par un script de même origine pourrait produire une injection persistante. Ce n’est pas une voie distante autonome identifiée dans le flux normal.
+L’historique, les alertes, l’état d’anti-doublon et le dernier scan sont des données modifiables par l’utilisateur ou par un script de même origine ; ils ne sont pas traités comme une source de confiance.
 
-**Recommandation :** valider le schéma et les types des objets restaurés ; construire les lignes avec `textContent` et des éléments DOM plutôt que concaténer des chaînes HTML, y compris pour les attributs `data-*`.
+**Mesures :**
 
-### SEC-03 — Moyen — token Telegram persistant et lisible côté navigateur
+- Les accès `localStorage` sont protégés contre les erreurs d’accès/quota.
+- Les enregistrements d’historique et d’alertes sont limités en nombre, dates, types, énumérations et valeurs numériques ; les alertes à date invalide ou future sont ignorées.
+- Le cache de scan et les signaux qu’il contient sont réduits à un schéma borné, avec des chaînes limitées, des champs numériques finis et des catégories validées. Les clés de profil doivent être des propriétés propres connues.
+- Le fuseau horaire restauré est borné. L’état d’anti-doublon utilise un objet sans prototype et rejette les horodatages hors fenêtre.
 
-Le champ token est un champ texte ordinaire (`:145`). Le token et le chat ID sont enregistrés dans `localStorage` (`:2306-2307`), rechargés à l’ouverture (`:2297`) et le token est inclus dans le chemin de la requête Telegram (`:2169`). La désactivation met le drapeau `on` à faux, mais ne supprime pas le token stocké. Le contrôle d’activation est bien vérifié avant l’envoi (`:2167`) ; Telegram est désactivé par défaut.
+**Limite :** un utilisateur peut toujours modifier ou effacer son propre état local et fausser son affichage. Le stockage local n’est ni signé ni une preuve d’exécution d’un trade ; il ne sert pas à exécuter des ordres.
 
-Le token est une autorisation de bot : tout script exécuté sur la même origine ou toute personne ayant accès au profil du navigateur peut le lire. Le placer dans l’URL est requis par l’API Telegram, mais le rend également visible dans les outils réseau du navigateur et côté Telegram.
+### SEC-03 — Token Telegram — persistance corrigée, exposition client non éliminable ici
 
-**Recommandation :** ne pas demander de vrai token sur une page statique hébergée publiquement. Préférer un relais serveur avec secret côté serveur ; sinon, ne pas persister le token par défaut, proposer une suppression explicite, le masquer à l’écran (`type="password"`) et expliquer le risque. Le masquage seul ne protège pas contre JavaScript de même origine.
+Les anciennes versions stockaient le token et le chat ID en clair dans `localStorage`.
 
-### SEC-04 — Faible — CSP absente du fichier livré
+**Mesures :**
 
-Le fichier HTML ne définit pas de CSP. Une ouverture via `file://` ou un hébergement statique sans en-têtes laisse les scripts inline autorisés sans politique de défense en profondeur. Cela augmente l’impact d’une éventuelle injection HTML.
+- L’ancienne clé `signaux_live_tg` est supprimée au chargement.
+- Les identifiants saisis sont validés, le champ token est masqué, et les valeurs sont effacées des champs après chargement. Le token et le chat ID ne sont conservés qu’en mémoire de page et sont effacés à la désactivation.
+- Les requêtes omettent les identifiants navigateur, ne suivent pas les redirections et n’envoient pas de référent.
+- Un avertissement est affiché dans l’interface.
 
-**Mesure temporaire active dans l’aperçu :** le serveur actif n’accepte que `/` et `/SignauxLive.html`, calcule une CSP avec les SHA-256 exacts des deux scripts inline, autorise les connexions à l’origine de l’aperçu et aux quatre hôtes nécessaires, et ajoute `nosniff` ainsi que `Referrer-Policy: no-referrer`. Cette configuration est dans le processus de prévisualisation, **pas dans le dépôt** ; elle devra être reproduite sur tout hébergement réel. `frame-ancestors` n’est pas imposé dans l’aperçu pour ne pas casser son intégration.
+**Risque résiduel important :** l’API Telegram exige le token dans le chemin de l’URL. Le code client et les outils réseau du navigateur peuvent donc le voir, ainsi que tout code hostile de même origine. Le masquage visuel et l’absence de stockage persistant ne le rendent pas secret. N’utiliser qu’un bot dédié, révoquer immédiatement un token exposé et ne pas saisir de secret sensible sans relais serveur privé. La protection complète nécessite un backend avec secret conservé côté serveur.
 
-### OBS-01 — Faible — appels réseau sans délai maximal ni stratégie de reprise
+### SEC-04 — CSP absente — corrigée côté document, limites d’hébergement
 
-Le scan permet un intervalle automatique de 1 minute et utilise quatre travailleurs concurrents (`:2423-2438`). L’option est désactivée par défaut (`:131-135`), ce qui est prudent, mais il n’y a pas de délai maximal, d’annulation ni de backoff explicite. Une API lente ou des scans fréquents peuvent bloquer l’interface ou faire appliquer des limites de débit par les fournisseurs.
+Une CSP hashée est maintenant déclarée dans `index.html` et la même politique se trouve dans `SignauxLive.html` : `default-src 'none'`, interdiction des objets, formulaires et frames imbriquées, scripts autorisés uniquement par hashes SHA-256, connexions limitées aux hôtes OKX/Kraken/Yahoo/Telegram, ainsi que `base-uri 'none'` et `upgrade-insecure-requests`. Une politique `no-referrer` est aussi déclarée.
 
-**Recommandation :** ajouter un `AbortController` avec timeout, limiter les reprises et respecter les réponses de limitation (`429`/`Retry-After`).
+`'unsafe-inline'` reste présent pour les styles, nécessaires aux styles intégrés et aux styles attribués par l’interface ; il n’est pas autorisé pour les scripts. `scripts/check-security.mjs` recalcule les hashes et échoue s’ils ne correspondent plus aux scripts.
 
-### OBS-02 — Information — bibliothèque embarquée ancienne, sans vulnérabilité connue signalée
+**Limites GitHub Pages :** une balise meta ne peut pas fournir tous les en-têtes HTTP de sécurité et ne peut pas imposer `frame-ancestors`. Le workflow statique actuel ne configure pas d’en-têtes de réponse personnalisés ; la protection complète contre l’intégration en iframe et les en-têtes tels que `X-Content-Type-Options` exigent une plateforme ou un proxy qui les contrôle. La CSP meta est une défense en profondeur, pas un substitut à ces en-têtes.
 
-La page embarque `TradingView Lightweight Charts` `4.2.3` (licence Apache-2.0 et notice conservées). L’audit npm n’a signalé aucun avis connu pour cette version ; le registre proposait `5.4.0` lors du contrôle. Comme la bibliothèque est copiée dans le HTML et qu’aucun manifeste/lockfile n’est présent, ses mises à jour ne seront pas détectées automatiquement.
+### OBS-01 — Appels réseau sans délai — corrigé partiellement
 
-**Recommandation :** planifier une mise à jour et une vérification de compatibilité ; conserver provenance, version et licence. Le changement de version n’est pas exigé par un avis de vulnérabilité identifié ici.
+Tous les appels `fetch` applicatifs passent par `fetchJSON()` : délai de 12 secondes avec `AbortController`, contrôle de `response.ok`, contrôle du type JSON lorsqu’il est fourni, `credentials: 'omit'`, `cache: 'no-store'`, `referrerPolicy: 'no-referrer'` et `redirect: 'error'`. Les bougies sont bornées/triées et doivent respecter les règles OHLC, avoir un prix positif, un timestamp millisecondes plausible et une amplitude maximale.
 
-## Anomalie fonctionnelle hors sécurité
+Il n’y a volontairement **pas de reprise automatique** : les fournisseurs peuvent limiter les requêtes et l’application utilise déjà un scan périodique configurable. Aucun backoff, cache serveur ou limite de débit n’est possible dans le modèle statique ; les erreurs et `429` restent à gérer côté interface/utilisateur.
 
-Dans `graphAlert()` (`:2990-2994`), `rrT` et `tpRR` sont lus lors de la création de `rec` avant leurs déclarations `const`. Une alerte graphique qui atteint ce bloc provoquera une `ReferenceError`, interceptée par le `catch` (`:3019`). La fonction renvoie ensuite tout de même le niveau d’alerte, ce qui peut permettre à l’interface d’afficher « alerte envoyée » alors que l’enregistrement et l’envoi n’ont pas eu lieu. Déplacer ces déclarations avant `rec` et ne signaler le succès qu’après l’envoi effectif.
+### OBS-02 — Bibliothèque intégrée ancienne — information, aucun avis npm trouvé
 
-## Serveur d’aperçu
+La page embarque Lightweight Charts `4.2.3`. Un `npm audit` ponctuel, exécuté dans un dossier temporaire avec cette version, a retourné **0 vulnérabilité connue** le 14 décembre 2026. Le registre npm renvoyait `5.4.0` comme version courante. La dépendance reste à mettre à jour et à tester lors d’une évolution planifiée ; elle n’a pas été remplacée dans cette réparation faute d’avis identifié et pour éviter un changement API non validé.
 
-Le serveur initial utilisait `SimpleHTTPRequestHandler` à la racine du dépôt ; ce type de serveur peut exposer les fichiers du dépôt par chemin direct. Je l’ai arrêté et remplacé par un serveur qui ne sert que la page de trading et applique la CSP ci-dessus. Les contrôles actuels confirment que `/.git/config` et `/README.md` répondent `404`. Le journal visible de l’ancien processus ne montrait que des requêtes à `/` pendant mes vérifications ; je n’ai pas ouvert ni lu de fichier sous `.git`.
+### Correctif fonctionnel associé — alerte du graphique
 
-## Priorités recommandées
+`graphAlert()` utilisait `rrT`/`tpRR` avant leur déclaration et pouvait échouer avant l’enregistrement. Les déclarations sont maintenant faites en premier ; la fonction attend le résultat de l’envoi Telegram et retourne séparément l’état de l’enregistrement local, de la tentative Telegram et de l’envoi confirmé. Le libellé distingue une alerte déclenchée d’un ordre exécuté.
 
-1. Corriger SEC-01 et SEC-02 en supprimant les interpolations non échappées dans les sinks HTML.
-2. Revoir la gestion du token Telegram avant toute utilisation avec un vrai bot ou tout déploiement public.
-3. Reproduire une CSP stricte et les en-têtes de sécurité sur l’hébergement cible.
-4. Corriger l’anomalie `graphAlert()` et ajouter un test de non-régression.
-5. Ajouter timeout/backoff aux appels de marché, puis mettre à jour la bibliothèque lors d’une évolution planifiée.
+## Vérifications effectuées
+
+- `node scripts/check-security.mjs` : **réussi**. Vérifie que les deux pages sont identiques, compile les deux scripts, recalcule leurs hashes CSP, vérifie les restrictions, teste `fetchJSON()` avec des réponses simulées (succès, HTTP 503, type non JSON et délai d’expiration), filtre des bougies OHLC valides/invalides et couvre le correctif de `graphAlert()` avec des dépendances simulées (enregistrement et résultat Telegram attendu). Aucun appel réseau réel n’est fait par ce test.
+- `git diff --check` : **réussi**.
+- Recherche statique des sinks DOM, des gestionnaires HTML inline, des URL `javascript:`, des scripts distants, des usages de `eval`/`Function` et des écritures Telegram persistantes : aucun nouveau vecteur non traité identifié dans les fichiers audités.
+- Audit npm temporaire de `lightweight-charts@4.2.3` : **0 avis connus** au moment du contrôle.
+
+**Non vérifié :** aucun navigateur/outil d’automatisation n’est disponible dans cet environnement ; il n’y a donc pas eu de test visuel ou de test dynamique complet, ni de vérification des réponses réelles des fournisseurs ou de Telegram. Ce rapport ne garantit pas l’absence de vulnérabilités inconnues, de compromission des fournisseurs, de données de marché erronées ou de risques propres au navigateur de l’utilisateur.
+
+## Actions restantes recommandées
+
+1. Pour une vraie protection du token Telegram, retirer l’appel direct et le remplacer par un relais serveur privé ; sinon, conserver l’avertissement et employer un bot à privilèges minimaux.
+2. Si l’hébergement évolue, imposer les en-têtes HTTP de sécurité côté plateforme/proxy, notamment `frame-ancestors`/`X-Frame-Options` et `X-Content-Type-Options`.
+3. Revoir périodiquement la CSP, les fournisseurs de données et la version de Lightweight Charts ; recalculer les hashes en exécutant `node scripts/check-security.mjs` après toute modification des scripts inline.
+4. Effectuer un test dans un navigateur réel avant tout usage de Telegram ou décision financière. Les résultats restent informatifs et ne représentent pas des ordres exécutés.
